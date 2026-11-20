@@ -9,7 +9,11 @@ import pytest
 
 import matlab_proxy
 import matlab_proxy.settings as settings
-from matlab_proxy.constants import DEFAULT_PROCESS_START_TIMEOUT, VERSION_INFO_FILE_NAME
+from matlab_proxy.constants import (
+    DEFAULT_PROCESS_START_TIMEOUT,
+    DEFAULT_PROCESS_STOP_TIMEOUT,
+    VERSION_INFO_FILE_NAME,
+)
 from matlab_proxy.util.cookie_jar import HttpOnlyCookieJar
 from matlab_proxy.util.mwi import environment_variables as mwi_env
 from matlab_proxy.util.mwi.exceptions import MatlabInstallError
@@ -329,6 +333,39 @@ def test_get_process_timeout(timeout_value, monkeypatch):
     assert expected_timeout == actual_timeout
 
 
+@pytest.mark.parametrize(
+    "timeout_value",
+    [
+        (20, 20),
+        ("asdf", DEFAULT_PROCESS_STOP_TIMEOUT),
+        (12.5, DEFAULT_PROCESS_STOP_TIMEOUT),
+        (None, DEFAULT_PROCESS_STOP_TIMEOUT),
+    ],
+    ids=["Valid number", "Invalid number", "Valid decimal number", "No value supplied"],
+)
+def test_get_process_stop_timeout(timeout_value, monkeypatch):
+    """Parameterized test to check settings.get_process_stop_timeout returns the correct timeout value when MWI_PROCESS_STOP_TIMEOUT is set.
+
+    Args:
+        timeout_value (tuple): Supplied value of MWI_PROCESS_STOP_TIMEOUT and the expected timeout
+        monkeypatch (Builtin pytest fixture): Pytest fixture to monkeypatch environment variables.
+    """
+    # Arrange
+    supplied_timeout, expected_timeout = timeout_value[0], timeout_value[1]
+
+    # pytest would throw warnings if None is supplied to monkeypatch
+    if supplied_timeout:
+        monkeypatch.setenv(
+            mwi_env.get_env_name_process_stop_timeout(), str(supplied_timeout)
+        )
+
+    # Act
+    actual_timeout = settings.get_process_stop_timeout()
+
+    # Assert
+    assert expected_timeout == actual_timeout
+
+
 def test_get_mwi_config_folder_dev():
     ## Arrange
     expected_config_dir = Path(tempfile.gettempdir()) / "MWI" / "tests"
@@ -531,8 +568,32 @@ def test_get_matlab_cmd_windows(mocker):
     # Assert
     assert "-noDisplayDesktop" in cmd
     assert "-wait" in cmd
-    assert "-log" in cmd
+    assert "-log" not in cmd
     assert ".exe" in cmd[0]  # Assert .exe suffix in matlab_executable_path
+
+
+@pytest.mark.parametrize(
+    "matlab_version, expect_legacy_flags",
+    [
+        ("R2020b", True),
+        ("R2024b", True),
+        ("R2025a", False),
+        ("R2026b", False),
+        (None, True),
+    ],
+)
+def test_get_matlab_cmd_legacy_flags_by_version(
+    mocker, matlab_version, expect_legacy_flags
+):
+    # Arrange
+    mocker.patch("matlab_proxy.settings.system.is_windows", return_value=False)
+
+    # Act
+    cmd = settings._get_matlab_cmd("/path/to/matlab", "disp('Test')", matlab_version)
+
+    # Assert
+    assert ("-nosplash" in cmd) == expect_legacy_flags
+    assert ("-softwareopengl" in cmd) == expect_legacy_flags
 
 
 def test_get_matlab_cmd_with_startup_profiling(mocker):

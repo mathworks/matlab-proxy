@@ -22,7 +22,7 @@ from matlab_proxy.constants import (
     USER_CODE_OUTPUT_FILE_NAME,
     ExitReason,
 )
-from matlab_proxy.settings import get_process_startup_timeout
+from matlab_proxy.settings import get_process_startup_timeout, get_process_stop_timeout
 from matlab_proxy.util import mw, mwi, system, windows
 from matlab_proxy.util.mwi import environment_variables as mwi_env
 from matlab_proxy.util.mwi import token_auth
@@ -78,6 +78,8 @@ class AppState:
 
         # Timeout for processes started by matlab-proxy
         self.PROCESS_TIMEOUT = get_process_startup_timeout()
+
+        self.PROCESS_STOP_TIMEOUT = get_process_stop_timeout()
 
         # The port on which MATLAB(started by this matlab-proxy process) starts on.
         self.matlab_port = None
@@ -485,9 +487,18 @@ class AppState:
             await self.__update_matlab_state_based_on_endpoint_to_use(function_to_call)
 
             if self.get_matlab_state() == "up":
-                logger.debug(
-                    "MATLAB is up. Checking if 'busy' status endpoint is available"
-                )
+                # Runs once per MATLAB start, unlike the state checks, which can flip
+                # between 'starting' and 'up'. Clearing here limits the logs reported on
+                # exit to post-startup output. DEBUG only: it contains the Embedded
+                # Connector URL, which is not for users.
+                if startup_logs := self._get_matlab_stderr_lines():
+                    logger.debug(
+                        "MATLAB stderr during startup:\n" + "\n".join(startup_logs)
+                    )
+                self.logs["matlab"].clear()
+
+                logger.info("MATLAB is up and running")
+                logger.debug("Checking if 'busy' status endpoint is available")
 
                 # MATLAB is up, now switch to 'busy' status endpoint to check if 'busy' status updates
                 # to a valid value.
@@ -950,7 +961,6 @@ class AppState:
         matlab_env["PREWARM_SIMULINK"] = "true"
 
         # warmupAcademy delays the Embedded Connector from coming up by ~60 seconds.
-        # Merge with any user-supplied value rather than overwriting it.
         suppressed = [
             f.strip()
             for f in matlab_env.get(
@@ -1127,6 +1137,9 @@ class AppState:
                 env=matlab_env,
                 stdin=slave,
                 stderr=asyncio.subprocess.PIPE,
+                # Keep terminal signals (e.g. Ctrl+C) from reaching MATLAB directly;
+                # matlab-proxy handles them and stops MATLAB itself.
+                start_new_session=True,
             )
 
             return matlab
@@ -1357,6 +1370,13 @@ class AppState:
             self.error = err
             matlab = None
 
+        # e.g. the MATLAB executable was removed after matlab-proxy started.
+        # Not handling it would leave the state lock held.
+        except Exception as err:
+            self.error = MatlabError(f"Unable to start MATLAB: {err}")
+            log_error(logger, self.error)
+            matlab = None
+
         # Release the lock after MATLAB process has started.
         await self.matlab_state_updater_lock.release()
 
@@ -1375,6 +1395,12 @@ class AppState:
         self.matlab_tasks["matlab_stderr_reader_posix"] = loop.create_task(
             self.__matlab_stderr_reader_posix()
         )
+        if system.is_windows():
+            # On POSIX, __matlab_stderr_reader_posix() reports the exit once
+            # stderr closes.
+            self.matlab_tasks["matlab_exit_watcher_windows"] = loop.create_task(
+                self.handle_matlab_output()
+            )
         self.matlab_tasks["track_embedded_connector_state"] = loop.create_task(
             self.__track_embedded_connector_state()
         )
@@ -1406,9 +1432,14 @@ class AppState:
                 headers=headers,
             )
 
-            if resp_json["messages"]["EvalResponse"][0]["isError"]:
-                raise EmbeddedConnectorError(
-                    "Failed to send HTTP request to Embedded connector"
+            # isError is set whenever anything is written to stderr during the eval,
+            # e.g. by a finish.m, even though MATLAB is exiting. Whether MATLAB exits
+            # is determined by waiting on the process instead.
+            eval_response = resp_json["messages"]["EvalResponse"][0]
+            if eval_response["isError"]:
+                logger.debug(
+                    "MATLAB output while exiting:\n%s",
+                    eval_response.get("responseStr", ""),
                 )
 
         except Exception as err:
@@ -1447,6 +1478,7 @@ class AppState:
         waiters = []
         if matlab is not None:
             if system.is_posix() and matlab.returncode is None:
+                logger.info("Stopping MATLAB...")
                 # Close the stderr stream to prevent indefinite hanging on it due to a child
                 # process inheriting it, fixes https://github.com/mathworks/matlab-proxy/issues/44
                 self._close_matlab_stderr_stream(matlab)
@@ -1463,33 +1495,49 @@ class AppState:
                 else:
                     logger.debug("Sending HTTP request to stop the MATLAB process...")
                     try:
-                        # Send HTTP request
-                        await self.__send_stop_request_to_matlab()
 
-                        # Wait for matlab to shutdown gracefully
-                        await matlab.wait()
+                        async def request_exit_and_wait():
+                            await self.__send_stop_request_to_matlab()
+                            await matlab.wait()
 
-                        assert (
-                            matlab.returncode == 0
-                        ), "Failed to gracefully shutdown MATLAB via the embedded connector"
+                        # Covers the stop request too: MATLAB only replies once exit
+                        # (including finish.m) is done, so a hung finish.m would
+                        # hang Stop.
+                        await asyncio.wait_for(
+                            request_exit_and_wait(),
+                            timeout=self.PROCESS_STOP_TIMEOUT,
+                        )
 
                         logger.debug("Stopped the MATLAB process gracefully")
 
                     except Exception as err:
-                        log_error(logger, err)
+                        exit_timed_out = isinstance(err, asyncio.TimeoutError)
+                        if exit_timed_out:
+                            # Otherwise the reader reports the kill as a generic
+                            # "MATLAB exited with code: -9".
+                            stderr_reader = self.matlab_tasks.get(
+                                "matlab_stderr_reader_posix"
+                            )
+                            if stderr_reader is not None:
+                                stderr_reader.cancel()
+                        else:
+                            log_error(logger, err)
                         logger.info(
-                            "Failed to stop MATLAB gracefully, terminating the process."
+                            "Failed to stop MATLAB gracefully, killing the process."
                         )
                         try:
-                            matlab.terminate()
+                            matlab.kill()
                             await matlab.wait()
                         except Exception as ex:
                             logger.debug(
-                                "Received an exception while terminating matlab: %s", ex
+                                "Received an exception while killing matlab: %s", ex
                             )
+                        if exit_timed_out:
+                            self.__set_matlab_exit_timeout_error()
             else:
                 # In a windows system
                 if system.is_windows() and matlab.is_running():
+                    logger.info("Stopping MATLAB...")
                     if matlab_state == "starting" or force_quit:
                         matlab.terminate()
                         matlab.wait()
@@ -1501,30 +1549,47 @@ class AppState:
                         )
 
                         try:
-                            # Send HTTP request
-                            await self.__send_stop_request_to_matlab()
 
-                            # Wait for matlab to shutdown gracefully
-                            matlab.wait()
-                            assert (
-                                not matlab.is_running()
-                            ), "Failed to gracefully shutdown MATLAB via the embedded connector"
+                            async def request_exit_and_wait():
+                                await self.__send_stop_request_to_matlab()
+                                # psutil's wait() blocks; poll so the event loop keeps
+                                # running and the deadline below can interrupt it.
+                                while matlab.is_running():
+                                    await asyncio.sleep(0.1)
+
+                            # Covers the stop request too, as on POSIX.
+                            await asyncio.wait_for(
+                                request_exit_and_wait(),
+                                timeout=self.PROCESS_STOP_TIMEOUT,
+                            )
 
                             logger.debug("Stopped the MATLAB process gracefully")
 
                         except Exception as err:
-                            log_error(logger, err)
+                            exit_timed_out = isinstance(err, asyncio.TimeoutError)
+                            if exit_timed_out:
+                                # Otherwise the watcher reports the kill as a generic
+                                # "MATLAB exited with code: 15".
+                                exit_watcher = self.matlab_tasks.get(
+                                    "matlab_exit_watcher_windows"
+                                )
+                                if exit_watcher is not None:
+                                    exit_watcher.cancel()
+                            else:
+                                log_error(logger, err)
                             logger.info(
-                                "Failed to stop MATLAB gracefully, terminating the process."
+                                "Failed to stop MATLAB gracefully, killing the process."
                             )
                             try:
-                                matlab.terminate()
+                                matlab.kill()
                                 matlab.wait()
                             except Exception as e:
                                 logger.debug(
-                                    "Received an exception while terminating matlab: %s",
+                                    "Received an exception while killing matlab: %s",
                                     e,
                                 )
+                            if exit_timed_out:
+                                self.__set_matlab_exit_timeout_error()
 
         logger.debug("Stopped (any running) MATLAB process.")
 
@@ -1560,6 +1625,15 @@ class AppState:
         self.matlab_port = None
         logger.debug("Completed Shutdown!!!")
 
+    def __set_matlab_exit_timeout_error(self):
+        logs = self._get_matlab_stderr_lines()
+        self.error = MatlabError(
+            f"MATLAB did not exit within {self.PROCESS_STOP_TIMEOUT} seconds of being "
+            "asked to stop, so matlab-proxy terminated it.",
+            logs=logs or None,
+        )
+        log_error(logger, self.error)
+
     def _close_matlab_stderr_stream(self, matlab):
         """
         This method attempts to close the stderr stream associated with the MATLAB process
@@ -1577,38 +1651,52 @@ class AppState:
             )
             stderr_stream.close()
 
+    def _get_matlab_stderr_lines(self):
+        """Returns the non-blank lines captured from MATLAB's stderr."""
+        return [line.decode().rstrip() for line in self.logs["matlab"] if line.strip()]
+
     async def handle_matlab_output(self):
         """Parse MATLAB output from stdout and raise errors if any."""
         matlab = self.processes["matlab"]
 
         # Wait for MATLAB process to exit
-        logger.info("Waiting for MATLAB to exit...")
-        await matlab.wait()
+        logger.debug("Waiting for MATLAB to exit...")
+        if system.is_posix():
+            await matlab.wait()
+            rc = matlab.returncode
+        else:
+            # psutil's wait() blocks, so run it in a thread. It holds a handle to the
+            # process while waiting, which keeps MATLAB's exit code available.
+            rc = await asyncio.to_thread(matlab.wait)
+            if rc is None:
+                # psutil returns None if the process was already gone when wait() began.
+                logger.info("MATLAB has exited. Its exit code is not available.")
+                return
 
-        rc = self.processes["matlab"].returncode
-        logger.info(
-            f"MATLAB has shutdown with {'exit' if rc == 0 else 'error'} code: {rc}"
-        )
+        logger.info(f"MATLAB has exited with code: {rc}")
 
-        # Look for errors if MATLAB was not intentionally stopped and had an error code
-        if len(self.logs["matlab"]) > 0 and rc != 0:
-            err = None
-            logs = [log.decode().rstrip() for log in self.logs["matlab"]]
+        logs = self._get_matlab_stderr_lines()
 
-            def parsed_errs():
-                if self.licensing["type"] == "nlm":
-                    yield mw.parse_nlm_error(logs, self.licensing["conn_str"])
-                if self.licensing["type"] == "mhlm":
-                    yield mw.parse_mhlm_error(logs)
-                yield mw.parse_other_error(logs)
+        # Printed even on a clean exit, so that stderr noise is visible and gets
+        # fixed at the source.
+        if rc == 0:
+            if logs:
+                logger.info("MATLAB stderr:\n" + "\n".join(logs))
+            return
 
-            for err in parsed_errs():
-                if err is not None:
-                    break
+        def parsed_errs():
+            if self.licensing["type"] == "nlm":
+                yield mw.parse_nlm_error(logs, self.licensing["conn_str"])
+            if self.licensing["type"] == "mhlm":
+                yield mw.parse_mhlm_error(logs)
+            yield mw.parse_other_error(logs, rc)
 
+        for err in parsed_errs():
             if err is not None:
-                self.error = err
-                log_error(logger, err)
+                break
+
+        self.error = err
+        log_error(logger, err)
 
     def get_session_status(self, is_desktop, client_id, transfer_session):
         """

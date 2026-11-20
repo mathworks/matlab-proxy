@@ -1,4 +1,4 @@
-# Copyright 2020-2025 The MathWorks, Inc.
+# Copyright 2020-2026 The MathWorks, Inc.
 
 
 class AppError(Exception):
@@ -203,8 +203,6 @@ def log_error(logger, err: Exception):
     """
     if isinstance(err, AppError):
         logs_str = ("\n" + "\n".join(err.logs)) if err.logs is not None else ""
-        logger.error(
-            err.message if err.message else "An Exception was raised:\n" + logs_str
-        )
+        logger.error((err.message or "An Exception was raised:") + logs_str)
     else:
         logger.error(err)

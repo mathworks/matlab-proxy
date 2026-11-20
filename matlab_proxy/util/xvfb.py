@@ -120,7 +120,11 @@ async def _create_xvfb_process(xvfb_cmd, pipe, env):
     """
     # Pipe errors, if any, to the process object instead of stdout.
     xvfb = await asyncio.create_subprocess_exec(
-        *xvfb_cmd, close_fds=False, env=env, stderr=asyncio.subprocess.PIPE
+        *xvfb_cmd,
+        close_fds=False,
+        env=env,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
 
     read_descriptor, write_descriptor = pipe

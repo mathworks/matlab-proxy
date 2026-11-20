@@ -65,6 +65,7 @@ async def start(display):
             env=env,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
         )
     except Exception as err:
         raise WindowManagerError(

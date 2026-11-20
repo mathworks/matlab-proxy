@@ -38,26 +38,46 @@ def get_process_startup_timeout():
     Returns:
         int: timeout for a process launched by matlab-proxy
     """
-    custom_startup_timeout = os.getenv(mwi_env.get_env_name_process_startup_timeout())
+    return _get_timeout_in_seconds(
+        mwi_env.get_env_name_process_startup_timeout(),
+        constants.DEFAULT_PROCESS_START_TIMEOUT,
+        "process startup",
+    )
 
-    if custom_startup_timeout:
-        if custom_startup_timeout.isdigit():
-            logger.info(
-                f"Using custom process startup timeout {custom_startup_timeout} seconds"
-            )
-            return int(custom_startup_timeout)
+
+def get_process_stop_timeout():
+    """Returns the time to wait for MATLAB to exit after asking it to stop, before killing it,
+    as specified by MWI_PROCESS_STOP_TIMEOUT environment variable if valid, else returns the default value.
+
+    Returns:
+        int: timeout in seconds for MATLAB to exit when stopped by matlab-proxy
+    """
+    return _get_timeout_in_seconds(
+        mwi_env.get_env_name_process_stop_timeout(),
+        constants.DEFAULT_PROCESS_STOP_TIMEOUT,
+        "process stop",
+    )
+
+
+def _get_timeout_in_seconds(env_name, default_timeout, timeout_name):
+    custom_timeout = os.getenv(env_name)
+
+    if custom_timeout:
+        if custom_timeout.isdigit():
+            logger.info(f"Using custom {timeout_name} timeout {custom_timeout} seconds")
+            return int(custom_timeout)
 
         else:
             logger.warning(
-                f"The value set for {mwi_env.get_env_name_process_startup_timeout()}:{custom_startup_timeout} is not a number. Using {constants.DEFAULT_PROCESS_START_TIMEOUT} as the default value"
+                f"The value set for {env_name}:{custom_timeout} is not a number. Using {default_timeout} as the default value"
             )
-            return constants.DEFAULT_PROCESS_START_TIMEOUT
+            return default_timeout
 
     logger.debug(
-        f"Using {constants.DEFAULT_PROCESS_START_TIMEOUT} seconds as the default timeout value"
+        f"Using {default_timeout} seconds as the default {timeout_name} timeout value"
     )
 
-    return constants.DEFAULT_PROCESS_START_TIMEOUT
+    return default_timeout
 
 
 def get_matlab_executable_and_root_path():
@@ -373,7 +393,9 @@ def get_matlab_settings():
 
     matlab_version = get_matlab_version(matlab_root_path)
     matlab_version_determined_on_startup = bool(matlab_version)
-    matlab_cmd = _get_matlab_cmd(matlab_executable_path, code_to_execute)
+    matlab_cmd = _get_matlab_cmd(
+        matlab_executable_path, code_to_execute, matlab_version
+    )
 
     return {
         "error": err,
@@ -612,12 +634,15 @@ def _get_mw_licensing_urls(ws_env_suffix):
     }
 
 
-def _get_matlab_cmd(matlab_executable_path, code_to_execute):
+def _get_matlab_cmd(matlab_executable_path, code_to_execute, matlab_version=None):
     """Construct the MATLAB command with appropriate flags and arguments.
 
     Args:
         matlab_executable_path (str): The path to the MATLAB executable.
         code_to_execute (str): The MATLAB code to execute on startup.
+        matlab_version (str | None): MATLAB release, e.g. "R2024b". When None, the
+            legacy flags are passed: newer releases only warn about them, while
+            older releases may need -softwareopengl to render without a GPU.
 
     Returns:
         list: A list of command-line arguments to launch MATLAB with the specified configuration.
@@ -628,17 +653,27 @@ def _get_matlab_cmd(matlab_executable_path, code_to_execute):
     # flag to hide MATLAB Window
     flag_to_hide_desktop = ["-nodesktop"]
     if system.is_windows():
-        flag_to_hide_desktop.extend(["-noDisplayDesktop", "-wait", "-log"])
+        # Not "-log": it delays MATLAB's exit by ~40s when finish.m writes to stderr,
+        # and the launcher's output is discarded anyway.
+        flag_to_hide_desktop.extend(["-noDisplayDesktop", "-wait"])
 
     profile_matlab_startup = (
         "-timing" if mwi_env.Experimental.is_matlab_startup_profiling_enabled() else ""
     )
 
+    # Not needed from R2025a. Newer releases only warn about them: R2025b that
+    # -softwareopengl will be removed, R2026b that both are unrecognized or removed.
+    # Release strings ("R2024b", "R2025a") sort chronologically as plain strings.
+    legacy_flags = (
+        ["-nosplash", "-softwareopengl"]
+        if not matlab_version or matlab_version < "R2025a"
+        else []
+    )
+
     return [
         matlab_executable_path,
-        "-nosplash",
+        *legacy_flags,
         *flag_to_hide_desktop,
-        "-softwareopengl",
         "-externalUI",
         profile_matlab_startup,
         "-r",

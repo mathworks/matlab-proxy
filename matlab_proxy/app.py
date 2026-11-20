@@ -97,7 +97,7 @@ def marshal_error(error):
             "type": error.__class__.__name__,
         }
     else:
-        return {"message": error.__str__, "logs": "", "type": error.__class__.__name__}
+        return {"message": str(error), "logs": "", "type": error.__class__.__name__}
 
 
 def create_status_response(app, loadUrl=None, client_id=None, is_active_client=None):
@@ -678,17 +678,27 @@ async def matlab_view(req):
 
                     return ws_server
 
+            # Expected when MATLAB has just exited and the browser tries to reconnect.
+            except (
+                client_exceptions.ServerDisconnectedError,
+                client_exceptions.ClientConnectionError,
+            ) as err:
+                logger.debug(
+                    f"Failed to create web socket connection as MATLAB may not be running: {err}"
+                )
+
             except Exception as err:
                 logger.error(
                     f"Failed to create web socket connection with error: {err}"
                 )
 
-                code, message = (
-                    aiohttp.WSCloseCode.INTERNAL_ERROR,
-                    "Failed to establish websocket connection with MATLAB",
-                )
-                await ws_server.close(code=code, message=message.encode("utf-8"))
-                raise aiohttp.WebSocketError(code=code, message=message)
+            # The response has already been prepared, so the failure can only be reported
+            # to the browser through the close frame; raising would just log a traceback.
+            await ws_server.close(
+                code=aiohttp.WSCloseCode.INTERNAL_ERROR,
+                message=b"Failed to establish websocket connection with MATLAB",
+            )
+            return ws_server
 
     # Standard HTTP Request
     else:

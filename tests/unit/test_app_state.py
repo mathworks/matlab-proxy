@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -163,6 +164,10 @@ class Mock_matlab:
 
     def terminate(self):
         """Mock terminate method"""
+        pass
+
+    def kill(self):
+        """Mock kill method"""
         pass
 
 
@@ -892,6 +897,58 @@ async def test_update_matlab_state_based_on_connector_state(
     assert app_state_fixture.get_matlab_state() == matlab_status
 
 
+async def test_startup_logs_are_cleared_only_once_when_matlab_is_up(
+    mocker, app_state_fixture, caplog
+):
+    """Test that MATLAB's startup stderr is printed only at DEBUG and cleared when MATLAB first
+    becomes 'up', and that stderr written later survives the state flipping back to 'starting'.
+    """
+
+    # Arrange
+    class StopTask(Exception):
+        pass
+
+    def set_state(state):
+        app_state_fixture._AppState__matlab_state = state
+
+    def set_busy_state():
+        app_state_fixture.matlab_busy_state = "busy"
+
+    def flap_to_starting():
+        set_state("starting")
+        app_state_fixture.logs["matlab"].append(b"Written after startup\n")
+
+    def stop():
+        raise StopTask
+
+    steps = iter(
+        [
+            lambda: set_state("up"),
+            set_busy_state,
+            flap_to_starting,
+            lambda: set_state("up"),
+            stop,
+        ]
+    )
+    mocker.patch.object(
+        app_state_fixture,
+        "_AppState__update_matlab_state_based_on_endpoint_to_use",
+        side_effect=lambda _: next(steps)(),
+    )
+    app_state_fixture.logs["matlab"].extend([b"Url:\n", b"https://127.0.0.1:31515\n"])
+
+    # Act
+    with caplog.at_level(logging.DEBUG, logger="MATLABProxyApp"):
+        with pytest.raises(StopTask):
+            await app_state_fixture._AppState__update_matlab_state()
+
+    # Assert
+    assert app_state_fixture._get_matlab_stderr_lines() == ["Written after startup"]
+    url_records = [r for r in caplog.records if "127.0.0.1:31515" in r.getMessage()]
+    assert url_records
+    assert all(r.levelno == logging.DEBUG for r in url_records)
+
+
 @pytest.mark.parametrize(
     "matlab_status, matlab_busy_status",
     [("starting", None), ("up", "busy"), ("up", "idle")],
@@ -1252,3 +1309,88 @@ async def test_get_licensing_env_vars_existing_license(app_state_fixture):
 
     # Assert
     assert result == {}
+
+
+@pytest.mark.parametrize(
+    "returncode, logs, expect_error, expected_log",
+    [
+        (1, [b"MATLAB crashed"], True, "MATLAB crashed"),
+        (0, [b"Some output"], False, "MATLAB stderr:\nSome output"),
+        (1, [], True, None),
+        (0, [], False, None),
+        (0, [b"\n", b"  \n"], False, None),
+    ],
+    ids=[
+        "non-zero exit with logs sets an error",
+        "zero exit with logs prints them",
+        "non-zero exit without logs sets an error",
+        "zero exit without logs only reports the code",
+        "blank logs are treated as no logs",
+    ],
+)
+async def test_handle_matlab_output(
+    app_state_fixture, mocker, caplog, returncode, logs, expect_error, expected_log
+):
+    """Test that the exit code is reported, logs are printed when present and an error is set for non-zero exits."""
+    # Arrange
+    mocker.patch("matlab_proxy.app_state.system.is_posix", return_value=True)
+    app_state_fixture.processes["matlab"] = Mock_matlab(returncode=returncode, pid=1)
+    app_state_fixture.logs["matlab"].extend(logs)
+    # MATLAB is being stopped by matlab-proxy; errors must still be reported.
+    app_state_fixture._AppState__matlab_state = "stopping"
+
+    # Act
+    with caplog.at_level(logging.INFO, logger="MATLABProxyApp"):
+        await app_state_fixture.handle_matlab_output()
+
+    # Assert
+    assert f"MATLAB has exited with code: {returncode}" in caplog.text
+    assert isinstance(app_state_fixture.error, MatlabError) == expect_error
+    if expected_log:
+        assert expected_log in caplog.text
+    else:
+        assert "MATLAB stderr:" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "returncode, expect_error",
+    [(0, False), (1, True), (15, True)],
+    ids=["clean exit", "non-zero exit", "killed by matlab-proxy"],
+)
+async def test_handle_matlab_output_windows(
+    app_state_fixture, mocker, caplog, returncode, expect_error
+):
+    """Test that on Windows the exit code comes from psutil's blocking wait() and is reported like on POSIX."""
+    # Arrange
+    mocker.patch("matlab_proxy.app_state.system.is_posix", return_value=False)
+    matlab = MagicMock()
+    matlab.wait.return_value = returncode
+    app_state_fixture.processes["matlab"] = matlab
+
+    # Act
+    with caplog.at_level(logging.INFO, logger="MATLABProxyApp"):
+        await app_state_fixture.handle_matlab_output()
+
+    # Assert
+    matlab.wait.assert_called_once_with()
+    assert f"MATLAB has exited with code: {returncode}" in caplog.text
+    assert isinstance(app_state_fixture.error, MatlabError) == expect_error
+
+
+async def test_handle_matlab_output_windows_without_exit_code(
+    app_state_fixture, mocker, caplog
+):
+    """Test that on Windows a missing exit code is logged and not reported as an error."""
+    # Arrange
+    mocker.patch("matlab_proxy.app_state.system.is_posix", return_value=False)
+    matlab = MagicMock()
+    matlab.wait.return_value = None
+    app_state_fixture.processes["matlab"] = matlab
+
+    # Act
+    with caplog.at_level(logging.INFO, logger="MATLABProxyApp"):
+        await app_state_fixture.handle_matlab_output()
+
+    # Assert
+    assert "Its exit code is not available" in caplog.text
+    assert app_state_fixture.error is None

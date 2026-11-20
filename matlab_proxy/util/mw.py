@@ -248,16 +248,17 @@ def parse_mhlm_error(logs):
     return None
 
 
-def parse_other_error(logs):
+def parse_other_error(logs, returncode):
     """Returns a MATLAB specific error.
 
     Args:
         logs (List): An array containing error logs.
+        returncode (int): Exit code of the MATLAB process.
 
     Returns:
-        MatlabError: An instance of MatlabError class with logs.
+        MatlabError: An instance of MatlabError class with logs, if any.
     """
-    return MatlabError(
-        "MATLAB returned an unexpected error. For more details, see the log below.",
-        logs=logs,
-    )
+    message = f"MATLAB exited with code: {returncode}."
+    if logs:
+        message += " See the logs below for details."
+    return MatlabError(message, logs=logs or None)

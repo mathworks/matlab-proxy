@@ -173,11 +173,15 @@ def add_signal_handlers(loop):
     return loop
 
 
-def get_child_processes(parent_process, max_attempts=10, sleep_interval=1):
+def get_child_processes(
+    parent_process, max_attempts=10, sleep_interval=1, process_name=None
+):
     """Get list of child processes from a parent process.
 
     Args:
         parent_process (asyncio.subprocess.Process): Parent Process
+        process_name (str, optional): Only return children with this name, waiting
+            until at least one exists. Other children (e.g. conhost.exe) are ignored.
 
     Raises:
         err: Assertion Error when either Parent process is not running
@@ -200,6 +204,10 @@ def get_child_processes(parent_process, max_attempts=10, sleep_interval=1):
             ), "Can't check for child processes as the parent process is no longer running."
 
             child_processes = parent_process_psutil.children(recursive=False)
+            if process_name is not None:
+                child_processes = [
+                    child for child in child_processes if child.name() == process_name
+                ]
 
             if not child_processes:
                 logger.debug("Waiting for the child processes to be created...")

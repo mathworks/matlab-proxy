@@ -551,9 +551,21 @@ def test_parse_other_error():
     logs = ["Starting MATLAB proxy-app", "Error parsing config, resetting."]
 
     expected_output = exceptions.MatlabError
-    actual_output = mw.parse_other_error(logs)
+    actual_output = mw.parse_other_error(logs, 1)
 
     assert isinstance(actual_output, expected_output)
+    assert "MATLAB exited with code: 1." in actual_output.message
+    assert "See the logs below" in actual_output.message
+    assert actual_output.logs == logs
+
+
+def test_parse_other_error_without_logs():
+    """Test that the error only reports the exit code when there are no logs."""
+    actual_output = mw.parse_other_error([], -11)
+
+    assert isinstance(actual_output, exceptions.MatlabError)
+    assert actual_output.message == "MATLAB exited with code: -11."
+    assert actual_output.logs is None
 
 
 def test_range_matlab_connector_ports():

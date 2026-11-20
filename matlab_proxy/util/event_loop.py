@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 from typing import Dict, Set, Union
 
-from matlab_proxy.util import mwi
+from matlab_proxy.util import mwi, system
 
 logger = mwi.logger.get()
 
@@ -25,11 +25,28 @@ def get_event_loop():
             loop = asyncio.get_event_loop()
             if loop.is_closed():
                 raise RuntimeError("Event loop is closed")
-            return loop
         except RuntimeError:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
-            return loop
+
+        if system.is_windows() and loop.get_exception_handler() is None:
+            loop.set_exception_handler(_ignore_proactor_connection_reset)
+        return loop
+
+
+def _ignore_proactor_connection_reset(loop, context):
+    """Ignores the ConnectionResetError raised by the Windows Proactor loop's unguarded
+    sock.shutdown() in _call_connection_lost() when the peer (e.g. a killed MATLAB) has
+    already reset the connection. Every other error goes to the default handler.
+    Fixed in Python 3.14+ (python/cpython#160429); remove once that is the minimum.
+    """
+    exc = context.get("exception")
+    if isinstance(exc, ConnectionResetError) and "_call_connection_lost" in repr(
+        context.get("handle")
+    ):
+        logger.debug("Ignoring connection reset while closing a transport: %s", exc)
+        return
+    loop.default_exception_handler(context)
 
 
 async def cancel_tasks(tasks: Union[Dict[str, asyncio.Task], Set[asyncio.Task]]):

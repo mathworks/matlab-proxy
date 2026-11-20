@@ -16,6 +16,11 @@ USER_CODE_OUTPUT_FILE_NAME: Final[str] = "startup_code_output.txt"
 # Clients of this package should use settings.py::get_process_startup_timeout() function
 DEFAULT_PROCESS_START_TIMEOUT: Final[int] = 600
 
+# Time in seconds to wait for MATLAB to exit after asking it to stop, before killing it.
+# Kept well below the browser's 30 second timeout for the stop request.
+# Clients of this package should use settings.py::get_process_stop_timeout() function
+DEFAULT_PROCESS_STOP_TIMEOUT: Final[int] = 15
+
 # Authentication cookies expire one day after they are issued or renewed.
 SESSION_COOKIE_MAX_AGE_SECONDS: Final[int] = 24 * 60 * 60
 SESSION_COOKIE_RENEWAL_WINDOW_SECONDS: Final[int] = 60 * 60

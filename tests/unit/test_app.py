@@ -3,14 +3,17 @@
 import asyncio
 import datetime
 import json
+import logging
 import platform
 import random
 import time
 from datetime import timedelta, timezone
 from http import HTTPStatus, cookies
+from unittest import mock
 
 import pytest
 from aiohttp import WSMsgType
+from aiohttp.client_exceptions import ClientConnectorError
 from aiohttp.web import WebSocketResponse
 from multidict import CIMultiDict
 
@@ -251,8 +254,16 @@ def test_marshal_licensing_info(licensing_data):
                 "type": MatlabInstallError.__name__,
             },
         ),
+        (
+            FileExistsError(17, "File exists", "/tmp/ports/8888"),
+            {
+                "message": "[Errno 17] File exists: '/tmp/ports/8888'",
+                "logs": "",
+                "type": FileExistsError.__name__,
+            },
+        ),
     ],
-    ids=["No error", "Raise Matlab Install Error"],
+    ids=["No error", "Raise Matlab Install Error", "Raise non-AppError"],
 )
 def test_marshal_error(actual_error, expected_error):
     """Test if marshal_error returns an expected Dict when an error is raised
@@ -328,8 +339,14 @@ class FakeServer:
 
     async def __aenter__(self):
         self.server = app.create_app()
-        self.server = await async_configure_and_start(self.server)
-        self.client = await self.aiohttp_client(self.server)
+        try:
+            self.server = await async_configure_and_start(self.server)
+            self.client = await self.aiohttp_client(self.server)
+        except BaseException:
+            # __aexit__ is not called when __aenter__ raises, and startup may have
+            # already started processes such as Xvfb, which would be left running.
+            await self.__aexit__(None, None, None)
+            raise
         return self.client
 
     async def __aexit__(self, exc_type, exc_value, exc_traceback):
@@ -823,6 +840,55 @@ async def test_matlab_view_websocket_success(
     assert mock_ws_server.send_bytes.call_count == 1
     assert mock_ws_server.ping.call_count == 1
     assert mock_ws_server.pong.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "error, expected_level",
+    [
+        (
+            ClientConnectorError(mock.MagicMock(), ConnectionResetError()),
+            logging.DEBUG,
+        ),
+        (RuntimeError("unexpected"), logging.ERROR),
+    ],
+    ids=["MATLAB not running logs at DEBUG", "other errors log at ERROR"],
+)
+async def test_matlab_view_websocket_connection_failure(
+    mocker,
+    mock_request,
+    caplog,
+    error,
+    expected_level,
+    patch_authenticate_access_decorator,  # noqa: F401
+):
+    """Test that a failed websocket connection to MATLAB closes the browser's websocket
+    and returns it, logging a single line instead of raising."""
+    # Arrange
+    mock_request.headers = CIMultiDict(
+        {"Connection": "Upgrade", "Upgrade": "websocket"}
+    )
+    mock_request.method = "GET"
+    mock_request.path_qs = "/test"
+
+    mock_ws_server = mocker.MagicMock(spec=WebSocketResponse)
+    mocker.patch(
+        "matlab_proxy.app.aiohttp.web.WebSocketResponse", return_value=mock_ws_server
+    )
+    mocker.patch("matlab_proxy.app.aiohttp.ClientSession.ws_connect", side_effect=error)
+
+    # Act
+    with caplog.at_level(logging.DEBUG, logger="MATLABProxyApp"):
+        result = await matlab_view(mock_request)
+
+    # Assert
+    assert result == mock_ws_server
+    mock_ws_server.close.assert_awaited_once()
+    records = [
+        r
+        for r in caplog.records
+        if "Failed to create web socket connection" in r.message
+    ]
+    assert [r.levelno for r in records] == [expected_level]
 
 
 async def test_set_licensing_info_put_mhlm(

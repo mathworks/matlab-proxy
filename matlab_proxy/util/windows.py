@@ -1,5 +1,6 @@
 # Copyright 2022-2026 The MathWorks, Inc.
 import asyncio
+import subprocess
 
 from matlab_proxy import util
 from matlab_proxy.util import mwi
@@ -12,6 +13,133 @@ from matlab_proxy.util.mwi.exceptions import (
 """
 
 logger = mwi.logger.get()
+
+# Handle to the job object that ties the lifetime of child processes to matlab-proxy.
+# It is never closed explicitly: Windows closes it when matlab-proxy exits, which
+# kills every process still in the job.
+_kill_on_exit_job = None
+
+
+def _create_kill_on_close_job():
+    """Creates a job object whose processes are killed when its last handle is closed.
+
+    Returns:
+        int: Handle to the job object.
+
+    Raises:
+        OSError: When the job object cannot be created or configured.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            (name, ctypes.c_ulonglong)
+            for name in (
+                "ReadOperationCount",
+                "WriteOperationCount",
+                "OtherOperationCount",
+                "ReadTransferCount",
+                "WriteTransferCount",
+                "OtherTransferCount",
+            )
+        ]
+
+    class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", wintypes.LARGE_INTEGER),
+            ("PerJobUserTimeLimit", wintypes.LARGE_INTEGER),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+            ("IoInfo", IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    JobObjectExtendedLimitInformation = 9
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(
+        job,
+        JobObjectExtendedLimitInformation,
+        ctypes.byref(info),
+        ctypes.sizeof(info),
+    ):
+        err = ctypes.WinError(ctypes.get_last_error())
+        kernel32.CloseHandle(job)
+        raise err
+
+    return job
+
+
+def _ensure_children_die_with_matlab_proxy():
+    """Places matlab-proxy in a kill-on-close job object.
+
+    Processes started afterwards, including MATLAB and its children, inherit the job,
+    so Windows kills them when matlab-proxy exits for any reason (e.g. its console
+    window is closed). Joining before MATLAB is launched avoids racing to assign it.
+    Failure is only logged, so that MATLAB can still be started.
+    """
+    global _kill_on_exit_job
+    if _kill_on_exit_job is not None:
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        job = _create_kill_on_close_job()
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+        if not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
+            err = ctypes.WinError(ctypes.get_last_error())
+            kernel32.CloseHandle(job)
+            raise err
+
+        _kill_on_exit_job = job
+        logger.debug("matlab-proxy joined a kill-on-close job object")
+
+    except OSError as err:
+        logger.warning(
+            "Unable to tie the lifetime of MATLAB to matlab-proxy. MATLAB might keep "
+            "running if matlab-proxy is terminated abruptly. Error: %s",
+            err,
+        )
 
 
 async def start_matlab(matlab_cmd, matlab_env):
@@ -29,6 +157,8 @@ async def start_matlab(matlab_cmd, matlab_env):
     """
     import psutil
 
+    _ensure_children_die_with_matlab_proxy()
+
     # The stdout is used to suppress the MATLAB outputs from being shown in the terminal.
     # We set it to DEVNULL instead of PIPE because PIPE has a limited buffer size and can
     # block the process if the output exceeds the buffer limit.
@@ -37,6 +167,10 @@ async def start_matlab(matlab_cmd, matlab_env):
         env=matlab_env,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.STDOUT,
+        # Console control events (Ctrl+C, Ctrl+Break) go to every process attached to
+        # the console. Give MATLAB its own hidden console so they reach only
+        # matlab-proxy, which then stops MATLAB gracefully.
+        creationflags=subprocess.CREATE_NO_WINDOW,
     )
 
     # In testing mode, the devel.py file is run, which is the fake MATLAB server.
@@ -50,18 +184,17 @@ async def start_matlab(matlab_cmd, matlab_env):
     matlab = None
 
     try:
-        children = util.get_child_processes(intermediate_proc)
+        # The launcher has its own console (see CREATE_NO_WINDOW above), so it also
+        # has a conhost.exe child. Wait for the MATLAB.exe child specifically.
+        children = util.get_child_processes(
+            intermediate_proc, process_name="MATLAB.exe"
+        )
 
-        # Ensure that only 1 child process has been created.
         assert (
             len(children) == 1
-        ), "Multiple child processes were created. Was expecting only 1."
+        ), "Multiple MATLAB processes were created. Was expecting only 1."
 
-        # Check if the name of the process is MATLAB.exe
         matlab = children[0]
-        assert (
-            "MATLAB.exe" == matlab.name()
-        ), "Expecting the child process name to be MATLAB.exe"
 
     except (AssertionError, UIVisibleFatalError) as err:
         raise err
