@@ -263,7 +263,42 @@ def _prepare_cmd_and_env_for_matlab_proxy(client_id: str, base_url_prefix: str):
     matlab_proxy_env: dict = os.environ.copy()
     matlab_proxy_env.update(input_env)
 
+    matlab_proxy_env = _compose_hooks_dir_env(matlab_proxy_env)
+
     return matlab_proxy_cmd, matlab_proxy_env
+
+
+# Manager-owned hook directories; prepended to the inherited value so they run first.
+_MANAGER_STARTUP_HOOKS_DIRS: list[str] = []
+_MANAGER_SHUTDOWN_HOOKS_DIRS: list[str] = []
+
+
+def _prepend_hooks_dirs(existing: str, mine: list[str]) -> str:
+    """Prepend mine to an inherited os.pathsep list, dropping empties and duplicates."""
+    ordered = [*mine, *(existing or "").split(os.pathsep)]
+    result: list[str] = []
+    seen = set()
+    for entry in ordered:
+        if not entry or entry in seen:
+            continue
+        seen.add(entry)
+        result.append(entry)
+    return os.pathsep.join(result)
+
+
+def _compose_hooks_dir_env(env: dict) -> dict:
+    """Prepend manager-owned dirs to the hooks-dir env vars (mutates env)."""
+    for var_name, mine in (
+        (mwi_env.get_env_name_startup_hooks_dir(), _MANAGER_STARTUP_HOOKS_DIRS),
+        (mwi_env.get_env_name_shutdown_hooks_dir(), _MANAGER_SHUTDOWN_HOOKS_DIRS),
+    ):
+        inherited = env.get(var_name, "")
+        if not mine and not inherited:
+            continue
+        composed = _prepend_hooks_dirs(inherited, mine)
+        if composed:
+            env[var_name] = composed
+    return env
 
 
 def _construct_mwi_base_url(base_url_prefix: str, client_id: str):

@@ -182,6 +182,103 @@ def get_env_name_session_name():
     return "MWI_SESSION_NAME"
 
 
+def get_env_name_shutdown_hooks_dir():
+    """Specifies an os.pathsep-separated list of directories of Python files run when
+    matlab-proxy shuts down cleanly."""
+    return "MWI_SHUTDOWN_HOOKS_DIR"
+
+
+def get_shutdown_hooks_dirs():
+    """Returns the shutdown hook directories as an ordered list."""
+    raw = os.environ.get(get_env_name_shutdown_hooks_dir()) or ""
+    return [entry for entry in raw.split(os.pathsep) if entry]
+
+
+def get_env_name_shutdown_hooks_timeout():
+    """Env var naming the per-hook timeout (in seconds) for shutdown hooks."""
+    return "MWI_SHUTDOWN_HOOKS_TIMEOUT"
+
+
+def get_env_name_shutdown_hooks_parallel():
+    """Env var naming the shutdown-hook execution mode (sequential vs parallel)."""
+    return "MWI_SHUTDOWN_HOOKS_PARALLEL"
+
+
+def get_env_name_startup_hooks_dir():
+    """Specifies an os.pathsep-separated list of directories of Python files run
+    before MATLAB is started."""
+    return "MWI_STARTUP_HOOKS_DIR"
+
+
+def get_startup_hooks_dirs():
+    """Returns the startup hook directories as an ordered list."""
+    raw = os.environ.get(get_env_name_startup_hooks_dir()) or ""
+    return [entry for entry in raw.split(os.pathsep) if entry]
+
+
+def get_env_name_startup_hooks_timeout():
+    """Env var naming the per-hook timeout (in seconds) for startup hooks."""
+    return "MWI_STARTUP_HOOKS_TIMEOUT"
+
+
+def get_env_name_startup_hooks_strict():
+    """Env var naming the startup-hook failure policy (strict vs advisory)."""
+    return "MWI_STARTUP_HOOKS_STRICT"
+
+
+# MWI_HOOKSINFO_* and MWI_SHUTDOWN_EXIT_* are set by matlab-proxy in each hook's
+# environment.
+
+
+def get_env_name_hooksinfo_schema():
+    """Hook context schema version."""
+    return "MWI_HOOKSINFO_SCHEMA"
+
+
+def get_env_name_hooksinfo_phase():
+    """Hook phase: "STARTUP" or "SHUTDOWN"."""
+    return "MWI_HOOKSINFO_PHASE"
+
+
+def get_env_name_hooksinfo_matlab_proxy_pid():
+    """PID of the matlab-proxy process."""
+    return "MWI_HOOKSINFO_MATLAB_PROXY_PID"
+
+
+def get_env_name_hooksinfo_app_port():
+    """Port this matlab-proxy instance serves on."""
+    return "MWI_HOOKSINFO_APP_PORT"
+
+
+def get_env_name_hooksinfo_base_url():
+    """Base url prefix this matlab-proxy instance serves under."""
+    return "MWI_HOOKSINFO_BASE_URL"
+
+
+def get_env_name_hooksinfo_log_dir():
+    """Directory for hook logs and the audit log.
+
+    Users may set it to request a location; matlab-proxy passes hooks the resolved
+    (writable) directory.
+    """
+    return "MWI_HOOKSINFO_LOG_DIR"
+
+
+def get_hooksinfo_log_dir():
+    """Returns the user-provided hooks log directory (MWI_HOOKSINFO_LOG_DIR), or None."""
+    return os.environ.get(get_env_name_hooksinfo_log_dir()) or None
+
+
+def get_env_name_shutdown_exit_reason():
+    """Symbolic exit reason for shutdown hooks (e.g. NORMAL_SHUTDOWN)."""
+    return "MWI_SHUTDOWN_EXIT_REASON"
+
+
+def get_env_name_shutdown_exit_code():
+    """Numeric exit code for shutdown hooks (e.g. 0, 100)."""
+    return "MWI_SHUTDOWN_EXIT_CODE"
+
+
 class Experimental:
     """This class houses functions which are undocumented APIs and Environment variables.
     Note: Never add any state to this class. Its only intended for use as an abstraction layer

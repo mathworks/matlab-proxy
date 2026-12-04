@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from matlab_proxy import app, settings
+import matlab_proxy
+from matlab_proxy import app, settings, util
 from matlab_proxy.app_state import AppState
 from matlab_proxy.constants import ExitReason
 from tests.unit.fixtures.fixture_auth import (
@@ -146,5 +147,86 @@ class TestExitCodeTopLevelGuard:
 
         with pytest.raises(SystemExit) as exc_info:
             app.create_and_start_app(config_name="default_configuration_name")
+
+        assert exc_info.value.code == int(ExitReason.UNEXPECTED_ERROR)
+
+    def test_shutdown_during_startup_produces_clean_exit(self, mocker):
+        """A shutdown request during startup surfaces as CancelledError."""
+        mocker.patch("matlab_proxy.app.util.system.configure_no_proxy_in_env")
+        mocker.patch(
+            "matlab_proxy.app.configure_and_start",
+            side_effect=asyncio.CancelledError(),
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            app.create_and_start_app(config_name=matlab_proxy.get_default_config_name())
+
+        assert exc_info.value.code == int(ExitReason.NORMAL_SHUTDOWN)
+
+    def test_shutdown_request_during_startup_stops_startup_hooks_first(self, mocker):
+        mocker.patch("matlab_proxy.app.util.system.configure_no_proxy_in_env")
+
+        def startup_cancelled(app_instance):
+            app_instance.freeze()
+            raise asyncio.CancelledError()
+
+        mocker.patch(
+            "matlab_proxy.app.configure_and_start", side_effect=startup_cancelled
+        )
+        calls = mocker.MagicMock()
+        mocker.patch(
+            "matlab_proxy.app.LifecycleHooks.interrupt_startup_hooks",
+            calls.interrupt_startup_hooks,
+        )
+        mocker.patch(
+            "matlab_proxy.app.LifecycleHooks.run_shutdown_hooks",
+            new=mocker.AsyncMock(side_effect=lambda *a: calls.run_shutdown_hooks()),
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            app.create_and_start_app(config_name=matlab_proxy.get_default_config_name())
+
+        assert exc_info.value.code == int(ExitReason.NORMAL_SHUTDOWN)
+        assert [c[0] for c in calls.mock_calls] == [
+            "interrupt_startup_hooks",
+            "run_shutdown_hooks",
+        ]
+
+    def test_interrupt_during_startup_runs_teardown_and_shutdown_hooks(self, mocker):
+        mocker.patch("matlab_proxy.app.util.system.configure_no_proxy_in_env")
+        mocker.patch.object(util, "interrupt_signal_caught", False)
+
+        def interrupted_startup(app_instance):
+            # runner.setup() has frozen the app by now; app.shutdown() requires it.
+            app_instance.freeze()
+            # What util.add_signal_handlers' handler does.
+            util.interrupt_signal_caught = True
+            raise SystemExit
+
+        mocker.patch(
+            "matlab_proxy.app.configure_and_start", side_effect=interrupted_startup
+        )
+        stop_startup_hooks = mocker.patch(
+            "matlab_proxy.app.LifecycleHooks.interrupt_startup_hooks"
+        )
+        run_shutdown_hooks = mocker.patch(
+            "matlab_proxy.app.LifecycleHooks.run_shutdown_hooks",
+            new_callable=mocker.AsyncMock,
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            app.create_and_start_app(config_name=matlab_proxy.get_default_config_name())
+
+        assert exc_info.value.code == int(ExitReason.NORMAL_SHUTDOWN)
+        stop_startup_hooks.assert_called_once()
+        run_shutdown_hooks.assert_awaited_once()
+
+    def test_library_system_exit_during_startup_is_still_unexpected(self, mocker):
+        mocker.patch("matlab_proxy.app.util.system.configure_no_proxy_in_env")
+        mocker.patch.object(util, "interrupt_signal_caught", False)
+        mocker.patch("matlab_proxy.app.configure_and_start", side_effect=SystemExit(0))
+
+        with pytest.raises(SystemExit) as exc_info:
+            app.create_and_start_app(config_name=matlab_proxy.get_default_config_name())
 
         assert exc_info.value.code == int(ExitReason.UNEXPECTED_ERROR)

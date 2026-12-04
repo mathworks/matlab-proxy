@@ -48,6 +48,10 @@ MWI_AUTH_TOKEN_NAME_FOR_HTTP = "mwi-auth-token"
 # Interval in seconds to wait before querying the status of MATLAB.
 CHECK_MATLAB_STATUS_INTERVAL_SECONDS: Final[int] = 1
 
+# Version of the MWI_HOOKSINFO_* / MWI_SHUTDOWN_EXIT_* hook context; bump when
+# variables are added.
+HOOKS_SCHEMA_VERSION: Final[int] = 1
+
 
 class ExitReason(IntEnum):
     """Exit reasons for matlab-proxy with distinct exit codes.
@@ -60,3 +64,4 @@ class ExitReason(IntEnum):
     NORMAL_SHUTDOWN = 0
     UNEXPECTED_ERROR = 1
     IDLE_TIMEOUT = 100
+    STARTUP_HOOK_FAILED = 101

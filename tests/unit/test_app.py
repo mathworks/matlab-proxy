@@ -24,6 +24,7 @@ from matlab_proxy.app import matlab_view
 from matlab_proxy.util import system as mwi_sys
 from matlab_proxy.util.mwi import environment_variables as mwi_env
 from matlab_proxy.util.mwi.exceptions import EntitlementError, MatlabInstallError
+from matlab_proxy.util.mwi.startup_hooks import StartupRunResult
 from tests.unit.fixtures.fixture_auth import (
     patch_authenticate_access_decorator,  # noqa: F401
 )
@@ -278,6 +279,85 @@ def test_marshal_error(actual_error, expected_error):
     assert app.marshal_error(actual_error) == expected_error
 
 
+def test_startup_hooks_run_before_server_url_is_advertised(mocker):
+    order = []
+
+    def fake_run_until_complete(arg):
+        if arg in ("STARTUP_HOOKS", "BACKGROUND_TASKS"):
+            order.append(arg)
+        return None
+
+    fake_loop = mocker.MagicMock()
+    fake_loop.run_until_complete.side_effect = fake_run_until_complete
+    mocker.patch("matlab_proxy.app.util.get_event_loop", return_value=fake_loop)
+
+    mocker.patch("matlab_proxy.app.aiohttp_session_setup")
+    mocker.patch("matlab_proxy.app.web.AppRunner")
+    mocker.patch("matlab_proxy.app.util.prepare_site")
+    mocker.patch(
+        "matlab_proxy.app.util.get_access_url", return_value="http://localhost"
+    )
+    # Plain callables returning sentinels: an AsyncMock would hand the fake
+    # run_until_complete a coroutine rather than its return_value.
+    mocker.patch(
+        "matlab_proxy.app.run_startup_hooks_before_serving",
+        new=lambda app_instance: "STARTUP_HOOKS",
+    )
+    mocker.patch(
+        "matlab_proxy.app.start_background_tasks",
+        new=lambda app_instance: "BACKGROUND_TASKS",
+    )
+
+    app_instance = app.create_app()
+    mocker.patch.object(
+        app_instance["state"],
+        "create_server_info_file",
+        side_effect=lambda: order.append("ADVERTISE_URL"),
+    )
+
+    app.configure_and_start(app_instance)
+
+    assert order == ["STARTUP_HOOKS", "ADVERTISE_URL", "BACKGROUND_TASKS"]
+
+
+async def test_shutdown_hook_config_checked_after_startup_hooks(mocker):
+    order = []
+    hooks = mocker.MagicMock()
+    hooks.run_startup_hooks = mocker.AsyncMock(
+        side_effect=lambda state: order.append("STARTUP_HOOKS")
+        or StartupRunResult([], False)
+    )
+    hooks.check_shutdown_configuration.side_effect = lambda: order.append(
+        "CHECK_SHUTDOWN_HOOKS"
+    )
+
+    await app.run_startup_hooks_before_serving(
+        {"state": object(), "lifecycle_hooks": hooks}
+    )
+
+    assert order == ["STARTUP_HOOKS", "CHECK_SHUTDOWN_HOOKS"]
+
+
+async def test_interrupted_startup_waits_to_be_cancelled(mocker):
+    # The shutdown that interrupted the startup hooks cancels the startup task.
+    hooks = mocker.MagicMock()
+    hooks.run_startup_hooks = mocker.AsyncMock(
+        return_value=StartupRunResult([], False, interrupted=True)
+    )
+    startup = asyncio.ensure_future(
+        app.run_startup_hooks_before_serving(
+            {"state": object(), "lifecycle_hooks": hooks}
+        )
+    )
+
+    await asyncio.sleep(0.1)
+    assert not startup.done()
+    startup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await startup
+    hooks.check_shutdown_configuration.assert_not_called()
+
+
 async def async_configure_and_start(app_instance):
     """Async version of app.configure_and_start
     This async version is necessary for pytest testing because:
@@ -312,6 +392,8 @@ async def async_configure_and_start(app_instance):
     app.logger.debug(
         f" with base_url: {app_instance['settings']['base_url']} and app_port:{app_instance['settings']['app_port']}."
     )
+
+    await app.run_startup_hooks_before_serving(app_instance)
 
     app_instance["state"].create_server_info_file()
 

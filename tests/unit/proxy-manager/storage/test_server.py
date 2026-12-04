@@ -1,9 +1,14 @@
 # Copyright 2024-2026 The MathWorks, Inc.
+import socket
+import time
 from pathlib import Path
 
 import pytest
 
-from matlab_proxy_manager.storage.server import ServerProcess
+from matlab_proxy_manager.storage.server import (
+    SHUTDOWN_REQUEST_TIMEOUT,
+    ServerProcess,
+)
 
 
 @pytest.fixture
@@ -45,6 +50,7 @@ def test_shutdown_success(mocker, server_process):
         url="http://localhost:8888/matlab/shutdown_integration",
         headers={"Dummy_header": "Dummy_value"},
         proxies=mock_proxies,
+        timeout=SHUTDOWN_REQUEST_TIMEOUT,
     )
     assert shutdown_response == {"status": "success"}
 
@@ -69,9 +75,41 @@ def test_shutdown_exception(mocker, server_process):
         url="http://localhost:8888/matlab/shutdown_integration",
         headers={"Dummy_header": "Dummy_value"},
         proxies=mock_proxies,
+        timeout=SHUTDOWN_REQUEST_TIMEOUT,
     )
     assert shutdown_response is None
     mock_psutil_process.return_value.kill.assert_called()
+
+
+def test_shutdown_does_not_retry(mocker, server_process):
+    mock_req_retry_session = mocker.patch(
+        "matlab_proxy_manager.utils.helpers.requests_retry_session"
+    )
+
+    server_process.shutdown()
+
+    mock_req_retry_session.assert_called_once_with(retries=0)
+
+
+def test_shutdown_force_kills_when_matlab_proxy_never_responds(mocker, server_process):
+    # Accepts the connection but never answers, like a hung matlab-proxy.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    server_process.absolute_url = f"http://127.0.0.1:{port}/matlab"
+    mock_terminate = mocker.patch.object(server_process, "terminate_process_tree")
+    mocker.patch("psutil.Process")
+
+    start = time.monotonic()
+    try:
+        shutdown_response = server_process.shutdown()
+    finally:
+        listener.close()
+
+    assert time.monotonic() - start < sum(SHUTDOWN_REQUEST_TIMEOUT) + 1
+    assert shutdown_response is None
+    mock_terminate.assert_called_once()
 
 
 def test_server_process_instantiation_from_string_correctly():

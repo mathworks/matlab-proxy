@@ -19,7 +19,8 @@ from matlab_proxy.util import xvfb
 from matlab_proxy.app_state import AppState
 from matlab_proxy.constants import IS_CONCURRENCY_CHECK_ENABLED, ExitReason
 from matlab_proxy.util import mwi, system
-from matlab_proxy.util.mwi import download, token_auth
+from matlab_proxy.util.mwi import download, startup_hooks, token_auth
+from matlab_proxy.util.mwi.lifecycle_hooks import LifecycleHooks
 from matlab_proxy.util.mwi import environment_variables as mwi_env
 from matlab_proxy.util.mwi.exceptions import AppError, InvalidTokenError, LicensingError
 
@@ -900,6 +901,24 @@ async def start_background_tasks(app):
     await matlab_starter(app)
 
 
+async def run_startup_hooks_before_serving(app):
+    """Runs startup hooks, then checks the shutdown-hook configuration.
+
+    The check runs after the startup hooks because a startup hook may create or
+    populate the shutdown hooks directory.
+
+    Args:
+        app (aiohttp_server): Instance of aiohttp server
+    """
+    hooks = app["lifecycle_hooks"]
+    result = await hooks.run_startup_hooks(app["state"])
+    if result.interrupted:
+        # Only a shutdown already in progress interrupts the run, and it cancels this
+        # task when done. Continuing would start MATLAB during that shutdown.
+        await asyncio.Event().wait()
+    hooks.check_shutdown_configuration()
+
+
 async def cleanup_background_tasks(app):
     """Runs cleanup tasks asynchronously.
     Stops any running tasks and stops matlab asynchronously.
@@ -907,8 +926,15 @@ async def cleanup_background_tasks(app):
     Args:
         app (aiohttp_server): Instance of aiohttp server
     """
-    # First stop matlab
     state = app["state"]
+    hooks = app["lifecycle_hooks"]
+
+    # Every clean shutdown passes here, including a shutdown request that arrives
+    # while startup hooks are still running in their worker thread.
+    await asyncio.to_thread(hooks.interrupt_startup_hooks)
+    await hooks.run_shutdown_hooks(state)
+
+    # First stop matlab
     state.clean_up_mwi_server_session()
 
     await state.stop_matlab()
@@ -968,6 +994,9 @@ def configure_and_start(app):
         f" with base_url: {app['settings']['base_url']} and app_port:{app['settings']['app_port']}."
     )
 
+    # Before create_server_info_file, so the URL is not advertised while hooks run.
+    loop.run_until_complete(run_startup_hooks_before_serving(app))
+
     app["state"].create_server_info_file()
 
     # Startup tasks are being done here as app.on_startup leads
@@ -1009,6 +1038,7 @@ def create_app(config_name=matlab_proxy.get_default_config_name()):
 
     # Initialise application state
     app["state"] = AppState(app["settings"])
+    app["lifecycle_hooks"] = LifecycleHooks()
 
     _propagate_startup_warnings(app["state"])
 
@@ -1057,18 +1087,45 @@ def create_and_start_app(config_name):
 
         # Create, configure and start the app.
         app = create_app(config_name)
-        app = configure_and_start(app)
+
+        # Before startup, so an interrupt during startup hooks is torn down gracefully.
+        loop = util.add_signal_handlers(util.get_event_loop())
+
+        startup_aborted = False
+        try:
+            app = configure_and_start(app)
+        except startup_hooks.StartupHookAbort as exc:
+            # Fall through to the graceful teardown so shutdown hooks still run.
+            startup_aborted = True
+            app["state"].exit_reason = exc.exit_reason
+            logger.error("Startup aborted by a failing startup hook (strict mode).")
+        except asyncio.CancelledError:
+            # A shutdown request (e.g. DELETE /shutdown_integration) during startup
+            # cancels the task run_until_complete is driving.
+            startup_aborted = True
+            logger.info(
+                "Shutdown requested during startup; completing shutdown "
+                f"(reason: {app['state'].exit_reason.name})."
+            )
+        except SystemExit:
+            # Only an interrupt from our signal handler is a clean shutdown.
+            if not util.interrupt_signal_caught:
+                raise
+            startup_aborted = True
+            logger.info(
+                "Interrupted during startup; shutting down "
+                f"(reason: {app['state'].exit_reason.name})."
+            )
 
         loop = util.get_event_loop()
 
-        # Add signal handlers for the current python process
-        loop = util.add_signal_handlers(loop)
-        try:
-            # Further execution is stopped here until an interrupt is raised
-            loop.run_forever()
+        if not startup_aborted:
+            try:
+                # Further execution is stopped here until an interrupt is raised
+                loop.run_forever()
 
-        except SystemExit:
-            pass
+            except SystemExit:
+                pass
 
         # After handling the interrupt, proceed with shutting down the server gracefully.
         try:

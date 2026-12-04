@@ -355,32 +355,84 @@ def validate_matlab_root_path(matlab_root: Path, is_custom_matlab_root: bool):
 
 
 def validate_idle_timeout(timeout):
-    """Validate if IDLE timeout for matlab-proxy
+    """Validate the IDLE timeout (in minutes) for matlab-proxy.
+
+    Unset, empty and 0 silently disable idle shutdown; negative or non-numeric values
+    warn and also disable it.
 
     Args:
-        timeout (None | int): IDLE timeout for shutdown of matlab-proxy.
-
-    Raises:
-        ValueError: If a non-numerical value is supplied other than None.
+        timeout (None | str | int): IDLE timeout for shutdown of matlab-proxy, in
+            minutes. None/empty/0 all disable idle shutdown.
 
     Returns:
-        None | int : The timeout value.
+        None | int : The timeout in seconds, or None when idle shutdown is disabled.
     """
-    if not timeout:
-        return timeout
+    if timeout is None or timeout == "":
+        return None
 
     try:
-        # Convert timeout to seconds
-        timeout = math.ceil(float(timeout) * 60)
-
-        if timeout <= 0:
-            raise ValueError
-
-        logger.info(f"MATLAB IDLE timeout set to {timeout} seconds")
-        return timeout
-
-    except ValueError:
+        timeout_in_seconds = math.ceil(float(timeout) * 60)
+    except (ValueError, TypeError):
         logger.warning(
-            f"Invalid value supplied for {mwi_env.get_env_name_shutdown_on_idle_timeout()}: {timeout}. Continuing without any IDLE timeout."
+            f"Invalid value supplied for {mwi_env.get_env_name_shutdown_on_idle_timeout()}: "
+            f"{timeout}. Continuing without any IDLE timeout."
         )
         return None
+
+    if timeout_in_seconds == 0:
+        return None
+
+    if timeout_in_seconds < 0:
+        logger.warning(
+            f"Invalid value supplied for {mwi_env.get_env_name_shutdown_on_idle_timeout()}: "
+            f"{timeout}. Continuing without any IDLE timeout."
+        )
+        return None
+
+    logger.info(f"MATLAB IDLE timeout set to {timeout_in_seconds} seconds")
+    return timeout_in_seconds
+
+
+def validate_hook_timeout(
+    env_name: str, default: int = 30
+) -> tuple[int | None, list[str]]:
+    """Parse a per-hook timeout env var without logging.
+
+    Returns:
+        (value, warnings): seconds, or None when disabled (0); and any fallback warnings.
+    """
+    raw = os.environ.get(env_name)
+    if raw is None or raw == "":
+        return default, []
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default, [
+            f"{env_name}={raw!r} is not an integer; falling back to {default}s."
+        ]
+    if value < 0:
+        return default, [f"{env_name}={raw!r} is negative; falling back to {default}s."]
+    return (None if value == 0 else value), []
+
+
+def validate_hook_bool(env_name: str) -> tuple[bool, list[str]]:
+    """Parse a true/false hook env var without logging.
+
+    Values other than true/false are treated as False with a warning, since they are
+    likely an attempt to enable the feature (e.g. "yes", "1").
+
+    Returns:
+        (value, warnings)
+    """
+    raw = os.environ.get(env_name)
+    if raw is None or raw == "":
+        return False, []
+    normalized = raw.strip().lower()
+    if normalized == "true":
+        return True, []
+    if normalized == "false":
+        return False, []
+    return False, [
+        f"{env_name}={raw!r} is not a recognized boolean (expected true/false); "
+        f"treating it as false."
+    ]

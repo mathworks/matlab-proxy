@@ -10,6 +10,11 @@ from matlab_proxy_manager.utils import helpers, logger
 
 log = logger.get()
 
+# (connect, read) seconds. matlab-proxy responds before it starts shutting down. The
+# caller may be a Jupyter kernel, which is killed 5s after being asked to shut down,
+# or the proxy manager's event loop, so an unanswered request must fail quickly.
+SHUTDOWN_REQUEST_TIMEOUT = (1, 2)
+
 
 @dataclass
 class ServerProcess:
@@ -90,9 +95,12 @@ class ServerProcess:
         backend_server = self.absolute_url
         url = f"{backend_server}/shutdown_integration"
         try:
-            session = helpers.requests_retry_session(retries=1)
+            session = helpers.requests_retry_session(retries=0)
             response = session.delete(
-                url=url, headers=self.headers, proxies=session.proxies
+                url=url,
+                headers=self.headers,
+                proxies=session.proxies,
+                timeout=SHUTDOWN_REQUEST_TIMEOUT,
             )
             shutdown_resp = response.json()
             log.debug("Response from shutdown: %s", response.json())

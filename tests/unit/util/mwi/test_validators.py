@@ -343,12 +343,18 @@ def test_validate_matlab_root_path_non_existent_versioninfo_file(tmp_path):
     "timeout, validated_timeout",
     [
         (None, None),
+        ("", None),
+        (0, None),
+        ("0", None),
         ("abc", None),
         (-10, None),
         (123, 60 * 123),
     ],
     ids=[
         "No IDLE timeout specified",
+        "Empty string disables IDLE timeout",
+        "Zero disables IDLE timeout",
+        "Zero string disables IDLE timeout",
         "Invalid IDLE timeout specified",
         "Negative number supplied as IDLE timeout",
         "Valid IDLE timeout specified",
@@ -363,3 +369,87 @@ def test_validate_idle_timeout(timeout, validated_timeout):
 
     # Assert
     assert actual_timeout == validated_timeout
+
+
+@pytest.mark.parametrize(
+    "timeout",
+    [0, "0", None, ""],
+    ids=["zero int", "zero str", "unset", "empty str"],
+)
+def test_validate_idle_timeout_disable_is_silent(timeout, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        assert validate_idle_timeout(timeout) is None
+    assert "Invalid value supplied" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "timeout",
+    [-10, "abc", -5],
+    ids=["negative int", "non-numeric", "negative int 2"],
+)
+def test_validate_idle_timeout_bad_value_warns_with_user_input(timeout, caplog):
+    """The warning reports the user's input, not the converted seconds value."""
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        assert validate_idle_timeout(timeout) is None
+    assert "Invalid value supplied" in caplog.text
+    assert str(timeout) in caplog.text
+
+
+def test_validate_hook_timeout_accepts_without_warning(monkeypatch):
+    monkeypatch.setenv("MWI_TEST_TIMEOUT", "15")
+    value, warnings = validators.validate_hook_timeout("MWI_TEST_TIMEOUT")
+    assert value == 15
+    assert warnings == []
+
+
+def test_validate_hook_timeout_zero_disables_without_warning(monkeypatch):
+    monkeypatch.setenv("MWI_TEST_TIMEOUT", "0")
+    value, warnings = validators.validate_hook_timeout("MWI_TEST_TIMEOUT")
+    assert value is None
+    assert warnings == []
+
+
+def test_validate_hook_timeout_unset_defaults_without_warning(monkeypatch):
+    monkeypatch.delenv("MWI_TEST_TIMEOUT", raising=False)
+    value, warnings = validators.validate_hook_timeout("MWI_TEST_TIMEOUT", default=42)
+    assert value == 42
+    assert warnings == []
+
+
+def test_validate_hook_timeout_non_integer_warns(monkeypatch):
+    monkeypatch.setenv("MWI_TEST_TIMEOUT", "abc")
+    value, warnings = validators.validate_hook_timeout("MWI_TEST_TIMEOUT")
+    assert value == 30
+    assert len(warnings) == 1
+    assert "MWI_TEST_TIMEOUT" in warnings[0]
+    assert "not an integer" in warnings[0]
+
+
+def test_validate_hook_timeout_negative_warns(monkeypatch):
+    monkeypatch.setenv("MWI_TEST_TIMEOUT", "-5")
+    value, warnings = validators.validate_hook_timeout("MWI_TEST_TIMEOUT")
+    assert value == 30
+    assert len(warnings) == 1
+    assert "negative" in warnings[0]
+
+
+def test_validate_hook_bool_recognized_values_no_warning(monkeypatch):
+    monkeypatch.setenv("MWI_TEST_BOOL", "TRUE")
+    assert validators.validate_hook_bool("MWI_TEST_BOOL") == (True, [])
+    monkeypatch.setenv("MWI_TEST_BOOL", "false")
+    assert validators.validate_hook_bool("MWI_TEST_BOOL") == (False, [])
+    monkeypatch.delenv("MWI_TEST_BOOL", raising=False)
+    assert validators.validate_hook_bool("MWI_TEST_BOOL") == (False, [])
+
+
+def test_validate_hook_bool_unrecognized_warns(monkeypatch):
+    monkeypatch.setenv("MWI_TEST_BOOL", "1")
+    value, warnings = validators.validate_hook_bool("MWI_TEST_BOOL")
+    assert value is False
+    assert len(warnings) == 1
+    assert "MWI_TEST_BOOL" in warnings[0]
+    assert "boolean" in warnings[0]
