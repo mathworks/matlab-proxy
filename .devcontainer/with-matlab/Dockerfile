@@ -1,4 +1,4 @@
-# Copyright 2025 The MathWorks, Inc.
+# Copyright 2025-2026 The MathWorks, Inc.
 
 # Full image, with MATLAB and MATLAB Proxy
 
@@ -68,10 +68,15 @@ WORKDIR /matlab-install
 ARG MSH_MANAGED_INSTALL_ROOT=/usr/local/MathWorks/ServiceHost/
 ARG MSH_DOWNLOAD_LOCATION=/tmp/Downloads/MathWorks/ServiceHost
 # Dont need to set HOME to install Support packages as jupyter images set HOME to NB_USER in all images, even for ROOT.
+# Context tag passed to mpm as --caller. Identifies installs made by this contributor dev container.
+# Set to an empty value (--build-arg MW_CONTEXT_TAGS=) to leave out --caller.
+ARG MW_CONTEXT_TAGS=MATLAB_PROXY:BASE:DEVCONTAINER:V1
 RUN echo "Installing MATLAB using MPM..."
 RUN wget -q https://www.mathworks.com/mpm/glnxa64/mpm && \ 
     chmod +x mpm \
-    && ./mpm install --release=${MATLAB_RELEASE} --destination=${MATLAB_INSTALL_LOCATION} \
+    && ./mpm install \
+    ${MW_CONTEXT_TAGS:+--caller="${MW_CONTEXT_TAGS}"} \
+    --release=${MATLAB_RELEASE} --destination=${MATLAB_INSTALL_LOCATION} \
     --products ${MATLAB_PRODUCT_LIST} \
     || (echo "MPM Installation Failure. See below for more information:" && cat /tmp/mathworks_root.log && false)\
     && rm -f mpm /tmp/mathworks_root.log \
