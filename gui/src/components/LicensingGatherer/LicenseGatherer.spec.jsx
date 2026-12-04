@@ -7,6 +7,7 @@ import { fireEvent } from '@testing-library/react';
 import state from '../../test/utils/state';
 import MHLM from './MHLM';
 import * as actionCreators from '../../actionCreators';
+import fetchMock from 'fetch-mock';
 
 
 const _ = require('lodash');
@@ -19,17 +20,13 @@ describe('LicenseGatherer component', () => {
 
     afterEach(() => {
         vi.clearAllMocks();
+        fetchMock.restore();
     });
 
-    it('should throw error', () => {
-        const errorMock = vi.spyOn(console, 'error').mockImplementation(() => { });
+    it('should render with the default Redux state', () => {
+        const { container } = render(<LicenseGatherer />);
 
-        try {
-            render(<LicenseGatherer />);
-        } catch (error) {
-            expect(error).toBeInstanceOf(TypeError);
-            expect(errorMock).toHaveBeenCalledTimes(1);
-        }
+        expect(container.querySelector('#setup-dialog')).toBeInTheDocument();
     });
 
     it('should render without crashing', () => {
@@ -41,7 +38,7 @@ describe('LicenseGatherer component', () => {
 
         const { container } = render(<LicenseGatherer />, { initialState });
 
-        const mhlmTab = container.querySelector('#mhlm-tab');
+        const mhlmTab = container.querySelector('#onlineLicense-tab');
 
         expect(mhlmTab).toBeInTheDocument();
 
@@ -55,7 +52,7 @@ describe('LicenseGatherer component', () => {
     it('should have rendered mhlm tab by default without crashing', () => {
         const { container } = render(<LicenseGatherer />, { initialState });
 
-        const mhlmTab = container.querySelector('#mhlm-tab');
+        const mhlmTab = container.querySelector('#onlineLicense-tab');
 
         expect(mhlmTab).toBeInTheDocument();
         // Click on mhlm Tab
@@ -111,6 +108,96 @@ describe('LicenseGatherer component', () => {
         // Check if existingLicense tab is rendered.
         const existingLicenseTabContent = container.querySelector('#existingLicense');
         expect(existingLicenseTabContent).toBeInTheDocument();
+    });
+
+    it('should render the three-tab MHLM-only layout when online_auth_method is not device_code', () => {
+        // Default state's envConfig has no online_auth_method, which the selector
+        // treats as 'mhlm'.
+        const { container } = render(<LicenseGatherer />, { initialState });
+
+        expect(container.querySelectorAll('#setup-tabs > li')).toHaveLength(3);
+        expect(container.querySelector('#deviceOauth-tab')).not.toBeInTheDocument();
+        expect(container.querySelector('#deviceOauth')).not.toBeInTheDocument();
+
+        const mhlmTab = container.querySelector('#onlineLicense-tab');
+        expect(mhlmTab).toBeInTheDocument();
+        expect(mhlmTab.textContent).toBe('Online License Manager');
+        expect(container.querySelector('#MHLM')).toBeInTheDocument();
+        expect(container.querySelector('.online-experience-switch')).not.toBeInTheDocument();
+    });
+
+    it('should render Device OAuth by default in the three-tab Online License Manager layout', async () => {
+        initialState.envConfig.online_auth_method = 'device_code';
+        fetchMock.get('./poll_device_token', {
+            body: { status: 'idle' },
+            headers: { 'content-type': 'application/json' }
+        });
+
+        const { container, findByRole } = render(<LicenseGatherer />, { initialState });
+
+        expect(container.querySelectorAll('#setup-tabs > li')).toHaveLength(3);
+        expect(container.querySelector('#deviceOauth-tab')).not.toBeInTheDocument();
+        expect(container.querySelector('#mhlm-tab')).not.toBeInTheDocument();
+        expect(container.querySelector('#onlineLicense-tab').textContent).toBe('Online License Manager');
+        expect(container.querySelector('#onlineLicense')).toHaveClass('active');
+        expect(container.querySelector('#DeviceOAuth')).toBeInTheDocument();
+        expect(container.querySelector('#MHLM')).not.toBeInTheDocument();
+        expect(await findByRole('button', { name: 'Try another way' })).toBeInTheDocument();
+    });
+
+    it('should switch experiences without reloading and retain the choice across tab changes', async () => {
+        initialState.envConfig.online_auth_method = 'device_code';
+        fetchMock.get('./poll_device_token', {
+            body: { status: 'idle' },
+            headers: { 'content-type': 'application/json' }
+        });
+
+        const { container, findByRole, getByRole } = render(<LicenseGatherer />, { initialState });
+
+        fireEvent.click(await findByRole('button', { name: 'Try another way' }));
+
+        expect(container.querySelector('#DeviceOAuth')).not.toBeInTheDocument();
+        expect(container.querySelector('#MHLM')).toBeInTheDocument();
+
+        fireEvent.click(container.querySelector('#nlm-tab'));
+        fireEvent.click(container.querySelector('#onlineLicense-tab'));
+        expect(container.querySelector('#MHLM')).toBeInTheDocument();
+
+        fireEvent.load(container.querySelector('#loginframe'));
+        fireEvent.click(getByRole('button', { name: 'Return to original sign-in.' }));
+
+        expect(container.querySelector('#MHLM')).not.toBeInTheDocument();
+        expect(container.querySelector('#DeviceOAuth')).toBeInTheDocument();
+    });
+
+    it('should resume an active device flow with the remaining server-side lifetime after switching back', async () => {
+        initialState.envConfig.online_auth_method = 'device_code';
+        let pollCount = 0;
+        fetchMock.get('./poll_device_token', () => {
+            pollCount += 1;
+            return {
+                body: {
+                    status: 'pending',
+                    user_code: 'ABCD-EFGH',
+                    verification_uri: 'https://www.mathworks.com/mwlogin',
+                    expires_in: pollCount === 1
+                        ? 300
+                        : 240
+                },
+                headers: { 'content-type': 'application/json' }
+            };
+        });
+
+        const { container, findByRole, findByText } = render(<LicenseGatherer />, { initialState });
+
+        expect(await findByText('Code expires in: 5:00')).toBeInTheDocument();
+        fireEvent.click(await findByRole('button', { name: 'Try another way' }));
+
+        fireEvent.load(container.querySelector('#loginframe'));
+        fireEvent.click(await findByRole('button', { name: 'Return to original sign-in.' }));
+
+        expect(await findByText('Code expires in: 4:00')).toBeInTheDocument();
+        expect(pollCount).toBeGreaterThanOrEqual(2);
     });
 
     test.each([

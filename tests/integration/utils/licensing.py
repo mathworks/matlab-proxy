@@ -1,4 +1,4 @@
-# Copyright 2024 The MathWorks, Inc.
+# Copyright 2024-2026 The MathWorks, Inc.
 import os
 import logging
 from playwright.sync_api import Page, Error, sync_playwright, expect
@@ -79,6 +79,10 @@ def licensing_with_online_licensing(matlab_proxy_url):
     playwright, browser, page = _launch_browser()
     page.goto(matlab_proxy_url)
 
+    # Select the MHLM tab so the browser-based sign-in form becomes visible before we drive
+    # it.
+    _select_mhlm_tab(page)
+
     # Find the MHLM licensing window in matlab-proxy
     login_iframe = _wait_for_login_iframe(page)
 
@@ -101,6 +105,32 @@ def _verify_licensing(page):
         status_info,
         "Verify if Licensing is successful. This might fail if incorrect credentials are provided",
     ).to_be_visible(timeout=TIMEOUTS["MHLM_VISIBLE"])
+
+
+def _select_mhlm_tab(matlab_proxy_page):
+    """Selects the classic MHLM experience when Device OAuth is the default.
+    Device-code integrations first surface a "Return to original sign-in." button that reveals
+    the classic licensing tabs, after which the Online License Manager tab must
+    be selected to show the MHLM form.
+    """
+    online_license_tab = matlab_proxy_page.locator("#onlineLicense-tab")
+    expect(
+        online_license_tab,
+        "Wait for the Online License Manager tab to appear",
+    ).to_be_visible(timeout=TIMEOUTS["MHLM_VISIBLE"])
+    online_license_tab.click()
+
+    # Device-code integrations surface a "Return to original sign-in." button that
+    # reveals the classic MHLM form.
+    switch_to_old_experience = matlab_proxy_page.get_by_role(
+        "button", name="Return to original sign-in."
+    )
+    if switch_to_old_experience.count() > 0:
+        expect(
+            switch_to_old_experience,
+            "Wait for the classic online licensing switch to appear",
+        ).to_be_visible(timeout=TIMEOUTS["MHLM_VISIBLE"])
+        switch_to_old_experience.click()
 
 
 def _wait_for_login_iframe(matlab_proxy_page):

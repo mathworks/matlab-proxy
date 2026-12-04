@@ -52,6 +52,10 @@ CHECK_MATLAB_STATUS_INTERVAL_SECONDS: Final[int] = 1
 # variables are added.
 HOOKS_SCHEMA_VERSION: Final[int] = 1
 
+# Device code lifetime (in seconds) configured on the MathWorks OAuth server for
+# our device-flow clients (the default is 10 minutes).
+OAUTH_DEVICE_CODE_LIFESPAN_SECONDS: Final[int] = 600  # 10 minutes
+
 
 class ExitReason(IntEnum):
     """Exit reasons for matlab-proxy with distinct exit codes.

@@ -1,5 +1,55 @@
-/* Copyright (c) 2020-2022 The MathWorks, Inc. */
+/* Copyright 2020-2026 The MathWorks, Inc. */
 
 p#LicensingGathererNote {
     margin: 15px 0 0 0;
+}
+
+/* Retain the wider device-code dialog while the switchable three-tab layout
+   is evaluated. Integrations without device code keep the original width. */
+@media (min-width: 768px) {
+    #setup-dialog.device-oauth-enabled .modal-dialog {
+        width: 880px;
+    }
+}
+
+#setup-dialog.device-oauth-enabled #setup-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+}
+
+#setup-dialog.device-oauth-enabled #setup-tabs > li {
+    flex: 1 1 auto;
+    float: none;
+    text-align: center;
+}
+
+#setup-dialog.device-oauth-enabled #setup-tabs > li > a {
+    white-space: nowrap;
+    padding-left: 10px;
+    padding-right: 10px;
+}
+
+#setup-dialog.device-oauth-enabled #setup-tabs > li:last-child > a {
+    margin-right: 0;
+}
+
+.online-experience-switch {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 15px;
+}
+
+.online-experience-switch button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: #0076a8;
+    cursor: pointer;
+    font: inherit;
+}
+
+.online-experience-switch button:hover,
+.online-experience-switch button:focus {
+    color: #005487;
+    text-decoration: underline;
 }

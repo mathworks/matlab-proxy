@@ -63,8 +63,22 @@ describe('Information Component', () => {
 
         const licensingInfo = getByText('Licensing:');
 
-        expect(licensingInfo.nextSibling.textContent).toContain(
-            initialState.serverStatus.licensingInfo.emailAddress
+        expect(licensingInfo.nextSibling.textContent).toBe(
+            `Online License Manager (${initialState.serverStatus.licensingInfo.emailAddress})`
+        );
+    });
+
+    it('should render Online Licensing info with licensing type OAuth', () => {
+        initialState.serverStatus.licensingInfo.type = 'oauth';
+        const { getByText } = render(
+            <Information closeHandler={closeHandler}>{children}</Information>,
+            { initialState }
+        );
+
+        const licensingInfo = getByText('Licensing:');
+
+        expect(licensingInfo.nextSibling.textContent).toBe(
+            `MathWorks Account (${initialState.serverStatus.licensingInfo.emailAddress})`
         );
     });
 

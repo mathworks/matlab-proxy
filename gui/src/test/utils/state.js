@@ -1,4 +1,4 @@
-// Copyright 2023-2025 The MathWorks, Inc.
+// Copyright 2023-2026 The MathWorks, Inc.
 
 // A common state variable meant to represent redux state to be used by different tests.
 const state = {
@@ -8,7 +8,7 @@ const state = {
         y: 12
     },
     tutorialHidden: true,
-    loadUrl: '/',
+    loadUrl: null,
     error: null,
     warnings: [],
     serverStatus: {

@@ -1,4 +1,4 @@
-// Copyright 2020-2025 The MathWorks, Inc.
+// Copyright 2020-2026 The MathWorks, Inc.
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
@@ -68,18 +68,20 @@ function initLogin (clientNonce, serverNonce, sourceId) {
     loginFrame.postMessage(JSON.stringify(initPayload), '*');
 }
 
-// Adding a child prop with null as default for improved testability.
-function MHLM ({ mhlmLicensingInfo = null }) {
+// Adding child props with null defaults for improved testability.
+function MHLM ({ mhlmLicensingInfo = null, onSwitchToNewExperience = null }) {
     const dispatch = useDispatch();
     const username = useSelector(selectLicensingMhlmUsername);
-    const wsEnv = useSelector(selectWsEnv);
+    const wsEnv = useSelector(selectWsEnv) || '';
     const matlabVersionOnPath = useSelector(selectMatlabVersionOnPath);
-    const supportedMatlabVersions = useSelector(selectSupportedMatlabVersions);
+    const supportedMatlabVersions = useSelector(selectSupportedMatlabVersions) || [];
 
     const [iFrameLoaded, setIFrameLoaded] = useState(false);
     // useState variable to store response from mhlm after authentication
     const [fetchedMhlmLicensingInfo, setFetchedMhlmLicensingInfo] = useState(mhlmLicensingInfo);
-    const [selectedMatlabVersion, setSelectedMatlabVersion] = useState(supportedMatlabVersions[supportedMatlabVersions.length - 1]);
+    const [selectedMatlabVersion, setSelectedMatlabVersion] = useState(
+        supportedMatlabVersions[supportedMatlabVersions.length - 1] || ''
+    );
 
     const mhlmLoginHostname = useMemo(
         () => {
@@ -189,14 +191,27 @@ function MHLM ({ mhlmLicensingInfo = null }) {
         </div>
     );
 
-    // Render MHLM iFrame if not authenticated and matlab version couldn't be determined
-    if (fetchedMhlmLicensingInfo && !matlabVersionOnPath) {
-        return chooseMatlabVersionDropDown;
-    } else {
-        return mhlmIframe;
-    }
+    const mhlmContent = fetchedMhlmLicensingInfo && !matlabVersionOnPath
+        ? chooseMatlabVersionDropDown
+        : mhlmIframe;
+    const showExperienceSwitch = onSwitchToNewExperience &&
+        (iFrameLoaded || (fetchedMhlmLicensingInfo && !matlabVersionOnPath));
+
+    return (
+        <div className="mhlm-experience">
+            {mhlmContent}
+            {showExperienceSwitch && (
+                <div className="online-experience-switch">
+                    <button type="button" onClick={onSwitchToNewExperience}>
+                        Return to original sign-in.
+                    </button>
+                </div>
+            )}
+        </div>
+    );
 }
 MHLM.propTypes = {
-    mhlmLicensingInfo: PropTypes.object
+    mhlmLicensingInfo: PropTypes.object,
+    onSwitchToNewExperience: PropTypes.func
 };
 export default MHLM;
