@@ -25,6 +25,7 @@ from matlab_proxy.util.mwi.exceptions import (
     MatlabError,
     MatlabInstallError,
     OnlineLicensingError,
+    XvfbError,
 )
 from tests.unit.test_constants import CHECK_MATLAB_STATUS_INTERVAL, FIVE_MAX_TRIES
 from tests.unit.util import MockResponse
@@ -700,6 +701,33 @@ async def test_start_matlab_without_xvfb(app_state_fixture, mocker):
     assert app_state_fixture.processes["xvfb"] is None
     # Check if Matlab started
     assert app_state_fixture.processes["matlab"] is mock_matlab
+
+
+async def test_start_matlab_when_xvfb_fails_to_start(app_state_fixture, mocker):
+    """Test that an installed but unstartable Xvfb is fatal: the error is set, MATLAB is
+    not started, and the state is reset to 'down' with the state lock released, instead
+    of staying at 'starting' with the lock held.
+
+    Args:
+        app_state_fixture (AppState): Object of AppState class with defaults set
+        mocker : Built-in pytest fixture
+    """
+    # Arrange
+    # Force the Linux-only Xvfb branch to run regardless of the host OS.
+    mocker.patch("matlab_proxy.app_state.system.is_linux", return_value=True)
+    mocker.patch("matlab_proxy.util.xvfb.start", side_effect=XvfbError("boom"))
+    mock_start_matlab_process = mocker.patch.object(
+        AppState, "_AppState__start_matlab_process"
+    )
+
+    # Act
+    await app_state_fixture.start_matlab()
+
+    # Assert
+    assert isinstance(app_state_fixture.error, XvfbError)
+    assert app_state_fixture.get_matlab_state() == "down"
+    assert not app_state_fixture.matlab_state_updater_lock.locked()
+    mock_start_matlab_process.assert_not_called()
 
 
 async def test_start_matlab_without_xvfb_and_matlab(app_state_fixture, mocker):

@@ -3,9 +3,9 @@
 
 import asyncio
 import os
-import select
 import shutil
 
+from matlab_proxy import util
 from matlab_proxy.settings import get_process_startup_timeout
 from matlab_proxy.util import mwi, system
 from matlab_proxy.util.mwi.exceptions import XvfbError
@@ -132,28 +132,45 @@ async def _create_xvfb_process(xvfb_cmd, pipe, env):
 
     logger.debug("Waiting for XVFB process to initialize and provide Display Number")
 
-    # Wait for the timeout specified by matlab-proxy for launching processes.
-    ready_descriptors, _, _ = select.select(
-        [read_descriptor], [], [], get_process_startup_timeout()
+    # Wait for the timeout specified by matlab-proxy for launching processes. Wait on
+    # the event loop rather than with select() so the server stays responsive.
+    loop = util.get_event_loop()
+    readable = loop.create_future()
+    loop.add_reader(
+        read_descriptor, lambda: readable.done() or readable.set_result(None)
     )
+    try:
+        try:
+            await asyncio.wait_for(readable, get_process_startup_timeout())
+            is_ready = True
+        except asyncio.TimeoutError:
+            is_ready = False
+        finally:
+            loop.remove_reader(read_descriptor)
 
-    if read_descriptor in ready_descriptors:
-        logger.debug("Reading display number from the read descriptor.")
-        line = os.read(read_descriptor, number_of_bytes).decode("utf-8")
-        # Xvfb writes the display number with a trailing newline; strip it.
-        display_port = line.strip()
-    else:
-        # Check for errors and raise exception.
-        error = ""
-        while not xvfb.stderr.at_eof():
-            line = await xvfb.stderr.readline()
-            error += line.decode("utf-8")
+        if is_ready:
+            logger.debug("Reading display number from the read descriptor.")
+            line = os.read(read_descriptor, number_of_bytes).decode("utf-8")
+            # Xvfb writes the display number with a trailing newline; strip it.
+            display_port = line.strip()
+        else:
+            # Check for errors and raise exception.
+            error = ""
+            while not xvfb.stderr.at_eof():
+                line = await xvfb.stderr.readline()
+                error += line.decode("utf-8")
 
-        await xvfb.wait()
-        raise XvfbError(f"Unable to start the Xvfb process: \n {error}")
-
-    # Close the read and write descriptors.
-    os.close(read_descriptor)
-    os.close(write_descriptor)
+            await xvfb.wait()
+            raise XvfbError(f"Unable to start the Xvfb process: \n {error}")
+    except asyncio.CancelledError:
+        # Xvfb runs in its own session and is not yet in app_state.processes, so
+        # nothing else will stop it.
+        if xvfb.returncode is None:
+            xvfb.kill()
+        raise
+    finally:
+        # Close the read and write descriptors.
+        os.close(read_descriptor)
+        os.close(write_descriptor)
 
     return xvfb, display_port

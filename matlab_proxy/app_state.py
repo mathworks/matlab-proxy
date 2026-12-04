@@ -1756,6 +1756,10 @@ class AppState:
                 # MATLAB process startup by returning early.
                 self.error = err
                 log_error(logger, self.error)
+                # Nothing has been created yet, so there is nothing to tear down: reset
+                # the state (so it is not left at 'starting') and release the lock.
+                self.set_matlab_state("down")
+                await self.matlab_state_updater_lock.release()
                 return
 
             # started_xvfb is None when Xvfb is not installed; MATLAB runs without it.

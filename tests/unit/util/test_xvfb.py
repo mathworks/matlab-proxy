@@ -1,5 +1,8 @@
 # Copyright 2026 The MathWorks, Inc.
 
+import asyncio
+import os
+
 import pytest
 
 from matlab_proxy.util import xvfb
@@ -84,6 +87,69 @@ async def test_start_filters_mwi_env(mocker, monkeypatch, mock_spawn):
     env = mock_spawn.call_args.args[2]
     assert "MWI_AUTH_TOKEN" not in env
     assert env.get("PATH_LIKE") == "keep-me"
+
+
+@pytest.mark.skipif(
+    not system.is_linux(),
+    reason="os.pipe2 and loop.add_reader are only used on linux",
+)
+async def test_create_xvfb_process_cancelled_kills_xvfb_and_closes_pipe(mocker):
+    """Cancelling the wait for the display number kills Xvfb (it runs in its own
+    session and is not yet tracked by app_state) and closes both pipe descriptors."""
+    fake_process = mocker.MagicMock(returncode=None)
+    mocker.patch(
+        "matlab_proxy.util.xvfb.asyncio.create_subprocess_exec",
+        new_callable=mocker.AsyncMock,
+        return_value=fake_process,
+    )
+    mocker.patch("matlab_proxy.util.xvfb.get_process_startup_timeout", return_value=60)
+    xvfb_cmd, (read_fd, write_fd) = xvfb._create_xvfb_cmd()
+
+    task = asyncio.create_task(
+        xvfb._create_xvfb_process(xvfb_cmd, (read_fd, write_fd), {})
+    )
+    # Let the task run up to the wait for the display number.
+    await asyncio.sleep(0)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    fake_process.kill.assert_called_once()
+    with pytest.raises(OSError):
+        os.fstat(read_fd)
+    with pytest.raises(OSError):
+        os.fstat(write_fd)
+
+
+@pytest.mark.skipif(
+    not system.is_linux(),
+    reason="os.pipe2 and loop.add_reader are only used on linux",
+)
+async def test_create_xvfb_process_timeout_closes_pipe(mocker):
+    """When Xvfb reports no display number within the timeout, XvfbError is raised
+    and both pipe descriptors are closed."""
+    fake_process = mocker.MagicMock(returncode=None)
+    fake_process.stderr.at_eof.return_value = True
+    fake_process.wait = mocker.AsyncMock()
+    mocker.patch(
+        "matlab_proxy.util.xvfb.asyncio.create_subprocess_exec",
+        new_callable=mocker.AsyncMock,
+        return_value=fake_process,
+    )
+    mocker.patch(
+        "matlab_proxy.util.xvfb.get_process_startup_timeout", return_value=0.01
+    )
+    xvfb_cmd, (read_fd, write_fd) = xvfb._create_xvfb_cmd()
+
+    with pytest.raises(XvfbError):
+        await xvfb._create_xvfb_process(xvfb_cmd, (read_fd, write_fd), {})
+
+    fake_process.kill.assert_not_called()
+    with pytest.raises(OSError):
+        os.fstat(read_fd)
+    with pytest.raises(OSError):
+        os.fstat(write_fd)
 
 
 @pytest.mark.skipif(

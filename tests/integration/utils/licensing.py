@@ -109,7 +109,7 @@ def _verify_licensing(page):
 
 def _select_mhlm_tab(matlab_proxy_page):
     """Selects the classic MHLM experience when Device OAuth is the default.
-    Device-code integrations first surface a "Return to original sign-in." button that reveals
+    Device-code integrations first surface a "Try another way" button that reveals
     the classic licensing tabs, after which the Online License Manager tab must
     be selected to show the MHLM form.
     """
@@ -120,16 +120,18 @@ def _select_mhlm_tab(matlab_proxy_page):
     ).to_be_visible(timeout=TIMEOUTS["MHLM_VISIBLE"])
     online_license_tab.click()
 
-    # Device-code integrations surface a "Return to original sign-in." button that
-    # reveals the classic MHLM form.
+    # Device-code integrations surface a "Try another way" button that
+    # reveals the classic MHLM form. Wait for either it or the MHLM form.
+    mhlm_div = matlab_proxy_page.locator("#MHLM")
     switch_to_old_experience = matlab_proxy_page.get_by_role(
-        "button", name="Return to original sign-in."
+        "button", name="Try another way"
     )
-    if switch_to_old_experience.count() > 0:
-        expect(
-            switch_to_old_experience,
-            "Wait for the classic online licensing switch to appear",
-        ).to_be_visible(timeout=TIMEOUTS["MHLM_VISIBLE"])
+    expect(
+        mhlm_div.or_(switch_to_old_experience).first,
+        "Wait for the MHLM form or the classic online licensing switch to appear",
+    ).to_be_visible(timeout=TIMEOUTS["MHLM_VISIBLE"])
+
+    if switch_to_old_experience.is_visible():
         switch_to_old_experience.click()
 
 
