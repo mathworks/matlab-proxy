@@ -5,6 +5,7 @@ Integration test to verify that when MWI_ENABLE_LONG_RUNNING_SESSION is set,
 MATLAB receives an `MWAJ` token type instead of the default `MWAS`.
 """
 
+import asyncio
 import os
 import re
 import time
@@ -20,6 +21,7 @@ from tests.integration.integration_tests_with_license.test_http_end_points impor
     _check_matlab_status,
 )
 from tests.integration.utils import integration_tests_utils as utils
+from tests.integration.utils import licensing
 from tests.utils.logging_util import create_integ_test_logger
 
 _logger = create_integ_test_logger(__name__)
@@ -93,10 +95,16 @@ class LongRunningSessionMATLABServer:
 
 
 @pytest.fixture
-async def matlab_proxy_long_running_session_fixture():
+async def matlab_proxy_long_running_session_fixture(tmp_path, monkeypatch):
     """Pytest fixture that yields a matlab-proxy server with long-running session enabled."""
+    # Use an empty HOME so matlab-proxy has no cached licensing and signs in fresh.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     try:
         async with LongRunningSessionMATLABServer() as server:
+            server.connection_string = utils.get_connection_string(server.mwi_app_port)
+            # Restore HOME for the test process (Playwright finds its browsers via HOME)
+            monkeypatch.undo()
             yield server
     except ProcessLookupError as e:
         _logger.debug(f"ProcessLookupError: {e}")
@@ -108,6 +116,10 @@ async def test_long_running_session_uses_mwaj_token(
     """Test that when MWI_ENABLE_LONG_RUNNING_SESSION is set, MATLAB is started
     with an MWAJ token and can verify this via the MathWorks auth API."""
     fixture = matlab_proxy_long_running_session_fixture
+
+    await asyncio.to_thread(
+        licensing.licensing_with_device_code, fixture.connection_string
+    )
 
     status = _check_matlab_status(fixture, "up")
     assert status == "up", f"MATLAB did not start, status: {status}"
