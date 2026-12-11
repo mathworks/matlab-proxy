@@ -1,4 +1,4 @@
-# Copyright 2023-2024 The MathWorks, Inc.
+# Copyright 2023-2026 The MathWorks, Inc.
 # Utility functions for integration testing of matlab-proxy
 
 import asyncio
@@ -7,6 +7,7 @@ import socket
 import time
 import urllib3
 import requests
+from requests.adapters import HTTPAdapter, Retry
 import json
 from tests.utils.logging_util import create_integ_test_logger
 
@@ -350,3 +351,19 @@ def get_matlab_config_file():
     from matlab_proxy import settings
 
     return settings.get()["matlab_config_file"]
+
+
+def build_uri(parsed_url, connection_scheme, http_endpoint):
+    """Build a full matlab-proxy endpoint URI from the parsed base URL."""
+    return (
+        connection_scheme + "://" + parsed_url.netloc + parsed_url.path + http_endpoint
+    )
+
+
+def session_with_retries(connection_scheme):
+    """A requests Session that retries transient connection failures, mirroring
+    the pattern used by the other integration tests in this suite."""
+    s = requests.Session()
+    retries = Retry(total=10, backoff_factor=0.1)
+    s.mount(f"{connection_scheme}://", HTTPAdapter(max_retries=retries))
+    return s
