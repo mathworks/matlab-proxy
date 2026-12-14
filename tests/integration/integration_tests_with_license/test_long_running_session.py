@@ -110,6 +110,8 @@ async def matlab_proxy_long_running_session_fixture(tmp_path, monkeypatch):
         _logger.debug(f"ProcessLookupError: {e}")
 
 
+# Signs in fresh and cold-starts MATLAB, which needs more than the default 120s.
+@pytest.mark.timeout(600)
 async def test_long_running_session_uses_mwaj_token(
     matlab_proxy_long_running_session_fixture,
 ):

@@ -271,7 +271,15 @@ def _authorize_device_on_mathworks(context, verification_uri, username, password
             "Wait for the 'Continue' button on the code-confirmation page",
         ).to_be_visible(timeout=TIMEOUTS["DEVICE_OAUTH_VISIBLE"])
         _logger.info("Clicking 'Continue' on the code-confirmation page.")
-        continue_button.first.click()
+        # The page can ignore a click made before it has finished loading, so
+        # click until it navigates away.
+        for _ in range(5):
+            continue_button.first.click()
+            try:
+                expect(continue_button).to_be_hidden(timeout=5000)
+                break
+            except AssertionError:
+                pass
 
         # grant consent on the review page. The expect()
         # below auto-waits for the consent page to render after the Continue click.
