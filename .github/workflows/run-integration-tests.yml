@@ -62,9 +62,12 @@ jobs:
           TEST_USERNAME: ${{ secrets.TEST_USERNAME }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
         run: |
-          python3 -c "from tests.integration.utils import licensing; licensing.license_matlab_proxy()"
+          python3 -c "from tests.integration.utils import licensing; licensing.license_matlab_proxy_device_code()"
 
       - name: Test with pytest
+        env:
+          TEST_USERNAME: ${{ secrets.TEST_USERNAME }}
+          TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
         run: python3 -m pytest tests/integration -vs
 
       - name: Copy Log File

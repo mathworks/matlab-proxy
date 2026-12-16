@@ -47,6 +47,18 @@ def _get_matlab_proxy_url():
 
 
 def license_matlab_proxy():
+    """Licenses matlab-proxy using online licensing."""
+    _license_matlab_proxy_with(licensing_with_online_licensing)
+
+
+def license_matlab_proxy_device_code():
+    """Licenses matlab-proxy using the OAuth device code flow."""
+    _license_matlab_proxy_with(licensing_with_device_code)
+
+
+def _license_matlab_proxy_with(licensing_function):
+    """Starts matlab-proxy, licenses it with licensing_function, waits for
+    MATLAB to be ready, then stops matlab-proxy."""
     import requests
 
     matlab_proxy_url, proc, loop = _get_matlab_proxy_url()
@@ -61,7 +73,7 @@ def license_matlab_proxy():
         ),
     )
 
-    licensing_with_online_licensing(matlab_proxy_url)
+    licensing_function(matlab_proxy_url)
     utils.wait_matlab_proxy_ready(matlab_proxy_url)
     proc.terminate()
     loop.run_until_complete(proc.wait())
@@ -105,34 +117,6 @@ def licensing_with_online_licensing(matlab_proxy_url):
     _close_resources(playwright, browser)
 
 
-def license_matlab_proxy_device_code():
-    """Device-code counterpart to license_matlab_proxy().
-
-    Spawns a matlab-proxy process (with the OAuth device code flow enabled via
-    the default config's oauth_client_id), licenses it by driving the device
-    code sign-in end to end, waits for MATLAB to be ready, then tears the
-    process down.
-    """
-    import requests
-
-    matlab_proxy_url, proc, loop = _get_matlab_proxy_url()
-
-    utils.poll_web_service(
-        matlab_proxy_url,
-        step=5,
-        timeout=120,
-        ignore_exceptions=(
-            requests.exceptions.ConnectionError,
-            requests.exceptions.SSLError,
-        ),
-    )
-
-    licensing_with_device_code(matlab_proxy_url)
-    utils.wait_matlab_proxy_ready(matlab_proxy_url)
-    proc.terminate()
-    loop.run_until_complete(proc.wait())
-
-
 def licensing_with_device_code(matlab_proxy_url):
     """Use Playwright UI automation to license matlab-proxy via the OAuth device
     code flow. Uses TEST_USERNAME and TEST_PASSWORD from environment variables.
@@ -161,15 +145,14 @@ def licensing_with_device_code(matlab_proxy_url):
 
         # Start the flow and read the user code + verification URL that the
         # matlab-proxy UI renders
-        _user_code, verification_uri = _start_device_flow_and_read_code(page)
+        user_code, verification_uri = _start_device_flow_and_read_code(page)
         _logger.info("Device code flow started; user_code obtained from UI.")
 
         # Complete the sign-in and code approval on the external MathWorks page.
-        # The user code is already embedded in verification_uri (?usercode=...),
-        # so it does not need to be passed/typed separately.
         _authorize_device_on_mathworks(
             page.context,
             verification_uri,
+            user_code,
             TEST_USERNAME,
             TEST_PASSWORD,
         )
@@ -235,7 +218,9 @@ def _start_device_flow_and_read_code(matlab_proxy_page):
     return user_code, verification_uri
 
 
-def _authorize_device_on_mathworks(context, verification_uri, username, password):
+def _authorize_device_on_mathworks(
+    context, verification_uri, user_code, username, password
+):
     """
     Drive the external MathWorks sign-in + device-code approval in a new tab.
     """
@@ -270,6 +255,15 @@ def _authorize_device_on_mathworks(context, verification_uri, username, password
             continue_button,
             "Wait for the 'Continue' button on the code-confirmation page",
         ).to_be_visible(timeout=TIMEOUTS["DEVICE_OAUTH_VISIBLE"])
+
+        # The code is pre-filled only when the URL includes it, so enter it if
+        # the field is empty.
+        code_box = verification_page.get_by_role(
+            "textbox", name=re.compile("enter the code", re.IGNORECASE)
+        )
+        if not code_box.input_value():
+            code_box.fill(user_code)
+
         _logger.info("Clicking 'Continue' on the code-confirmation page.")
         # The page can ignore a click made before it has finished loading, so
         # click until it navigates away.
